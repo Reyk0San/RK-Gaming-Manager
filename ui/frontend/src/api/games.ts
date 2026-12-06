@@ -59,7 +59,8 @@ interface UserGamePlatformApiResponse {
   platform_details?: PlatformApiResponse;
   storefront_details?: StorefrontApiResponse;
   is_available: boolean;
-  hours_played: number;
+  hours_played: number | null;
+  playtime?: UserGamePlatform['playtime'];
   achievements_unlocked?: number | null;
   achievements_total?: number | null;
   ownership_status: OwnershipStatus;
@@ -202,6 +203,7 @@ export interface UserGamesListResponse {
 function transformUserGamePlatform(apiPlatform: UserGamePlatformApiResponse): UserGamePlatform {
   return {
     ...apiPlatform,
+    hours_played: apiPlatform.hours_played ?? 0,
     platform_details: apiPlatform.platform_details
       ? transformPlatform(apiPlatform.platform_details)
       : undefined,
@@ -544,7 +546,7 @@ export async function addPlatformToUserGame(
     platform: data.platform,
     storefront: data.storefront,
     is_available: data.isAvailable ?? true,
-    hours_played: data.hoursPlayed ?? 0,
+    hours_played: data.hoursPlayed,
     ownership_status: data.ownershipStatus,
     acquired_date: data.acquiredDate,
   };
@@ -585,13 +587,14 @@ export async function moveToLibrary(
 export async function updatePlatformAssociation(
   userGameId: string,
   platformAssociationId: string,
-  data: UserGamePlatformData,
+  data: Partial<UserGamePlatformData> & { clearHoursOverride?: boolean },
 ): Promise<UserGamePlatform> {
   const requestBody = {
     platform: data.platform,
     storefront: data.storefront,
-    is_available: data.isAvailable ?? true,
-    hours_played: data.hoursPlayed ?? 0,
+    is_available: data.isAvailable,
+    hours_played: data.hoursPlayed,
+    clear_hours_override: data.clearHoursOverride,
     ownership_status: data.ownershipStatus,
     acquired_date: data.acquiredDate,
   };

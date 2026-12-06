@@ -1,7 +1,14 @@
 import * as React from 'react';
+import { toast } from 'sonner';
+import { PlatformPlaytime } from '@/components/games/platform-playtime';
 import { SteamAchievements } from '@/components/games/steam-achievements';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import { useUserGame, useDeleteUserGame, useMoveToLibrary } from '@/hooks';
+import {
+  useUserGame,
+  useDeleteUserGame,
+  useMoveToLibrary,
+  useUpdatePlatformAssociation,
+} from '@/hooks';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -220,8 +227,15 @@ export function GameDetailPage() {
 
   const { data: game, isLoading, error } = useUserGame(gameId);
   const deleteGame = useDeleteUserGame();
+  const updatePlatform = useUpdatePlatformAssociation();
+  const restorePlaytime = (platformAssociationId: string) => {
+    updatePlatform.mutate(
+      { userGameId: gameId, platformAssociationId, data: { clearHoursOverride: true } },
+      { onError: () => toast.error('Could not restore automatic playtime tracking') },
+    );
+  };
   const { data: settings } = useSettings();
-  const { formatDate } = useDateFormat();
+  const { formatDate, formatDateTime } = useDateFormat();
 
   const gameReturn = getGameReturn();
 
@@ -615,18 +629,20 @@ export function GameDetailPage() {
                 <Clock className="h-4 w-4" /> Hours Played
               </dt>
               <dd className="mt-1 font-medium">{formatHoursPlayed(game.hours_played)}</dd>
-              {/* Playtime breakdown by storefront */}
-              {game.platforms.some((p) => p.hours_played > 0) && (
-                <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-                  {game.platforms
-                    .filter((p) => p.hours_played > 0)
-                    .map((p) => (
-                      <div key={p.id} className="flex justify-between">
-                        <span>{formatPlatformLabel(p)}</span>
-                        <span>{formatHoursPlayed(p.hours_played)}</span>
-                      </div>
-                    ))}
-                </div>
+              {game.platforms.length > 0 && (
+                <dd className="mt-3 space-y-3">
+                  {game.platforms.map((platform) => (
+                    <div key={platform.id} className="space-y-2 border-t pt-3">
+                      <h4 className="text-sm font-medium">{formatPlatformLabel(platform)}</h4>
+                      <PlatformPlaytime
+                        platform={platform}
+                        onRestore={() => restorePlaytime(platform.id)}
+                        formatDateTime={formatDateTime}
+                        disabled={updatePlatform.isPending}
+                      />
+                    </div>
+                  ))}
+                </dd>
               )}
             </div>
           </div>

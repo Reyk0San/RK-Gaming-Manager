@@ -253,13 +253,18 @@ export function useUpdatePlatformAssociation() {
     {
       userGameId: string;
       platformAssociationId: string;
-      data: gamesApi.UserGamePlatformData;
+      data: Parameters<typeof gamesApi.updatePlatformAssociation>[2];
     }
   >({
     mutationFn: ({ userGameId, platformAssociationId, data }) =>
       gamesApi.updatePlatformAssociation(userGameId, platformAssociationId, data),
-    onSuccess: (_result, { userGameId }) => {
-      queryClient.invalidateQueries({ queryKey: gameKeys.detail(userGameId) });
+    onSuccess: async (_result, { userGameId }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: gameKeys.detail(userGameId) }),
+        queryClient.invalidateQueries({ queryKey: gameKeys.lists() }),
+        queryClient.invalidateQueries({ queryKey: gameKeys.stats() }),
+        queryClient.invalidateQueries({ queryKey: ['user-games', 'active'] }),
+      ]);
     },
   });
 }

@@ -25,6 +25,7 @@ type Config struct {
 	DbUser     string `env:"DB_USER"     envDefault:"nexorious"`
 	DbPassword string `env:"DB_PASSWORD" envDefault:"nexorious"`
 	DbName     string `env:"DB_NAME"     envDefault:"nexorious"`
+	DbSSLMode  string `env:"DB_SSLMODE"`
 
 	// -------------------------------------------------------------------------
 	// Security
@@ -202,6 +203,9 @@ func (c *Config) resolveDatabaseURL() {
 		User:   url.UserPassword(c.DbUser, c.DbPassword),
 		Host:   fmt.Sprintf("%s:%d", c.DbHost, c.DbPort),
 		Path:   "/" + c.DbName,
+	}
+	if c.DbSSLMode != "" {
+		u.RawQuery = url.Values{"sslmode": {c.DbSSLMode}}.Encode()
 	}
 	c.DatabaseURL = u.String()
 }

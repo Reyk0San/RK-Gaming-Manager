@@ -17,7 +17,7 @@ func withUserGameRelations(q *bun.SelectQuery) *bun.SelectQuery {
 	return q.
 		Relation("Game").
 		Relation("Platforms", func(q *bun.SelectQuery) *bun.SelectQuery {
-			return q.Relation("PlatformRecord").Relation("StorefrontRecord").Relation("ExternalGame")
+			return withPlatformRelations(q).Relation("ExternalGame")
 		}).
 		Relation("Tags", func(q *bun.SelectQuery) *bun.SelectQuery {
 			return q.Relation("Tag")
@@ -52,4 +52,12 @@ func LoadUserGameCardsByIDs(ctx context.Context, db *bun.DB, ids []string) ([]mo
 		return nil, err
 	}
 	return userGames, nil
+}
+
+// withPlatformRelations loads the platform labels and both playtime layers.
+func withPlatformRelations(q *bun.SelectQuery) *bun.SelectQuery {
+	return q.Relation("PlatformRecord").
+		Relation("StorefrontRecord").
+		Relation("ManualProgress").
+		Relation("ObservedProgress")
 }

@@ -28,13 +28,15 @@ services:
     ports:
       - "${RK_BIND_ADDRESS:-127.0.0.1}:${RK_PORT:-8010}:8000"
     environment:
+      DATABASE_URL: ${RK_DATABASE_URL:-}
       DB_HOST: db
       DB_PORT: "5432"
+      DB_SSLMODE: disable
       DB_USER: rk
       DB_NAME: rk
-      DB_PASSWORD: ${RK_DB_PASSWORD:?Set RK_DB_PASSWORD}
+      DB_PASSWORD: ${RK_DB_PASSWORD:-}
       DB_ENCRYPTION_KEY: ${RK_DB_ENCRYPTION_KEY:?Set RK_DB_ENCRYPTION_KEY}
-      SESSION_COOKIE_SECURE: "true"
+      SESSION_COOKIE_SECURE: ${RK_SESSION_COOKIE_SECURE:-true}
       IGDB_CLIENT_ID: ${RK_IGDB_CLIENT_ID:-}
       IGDB_CLIENT_SECRET: ${RK_IGDB_CLIENT_SECRET:-}
       STORAGE_PATH: /app/storage

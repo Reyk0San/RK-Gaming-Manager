@@ -26,12 +26,12 @@ import {
   useAllPlatforms,
   useAllTags,
   useCreateTag,
-  useSyncConfig,
+  useDateFormat,
 } from '@/hooks';
-import { SyncStorefront, SyncFrequency } from '@/types/sync';
 import { formatHoursPlayed, resolveImageUrl, toDateInputValue } from '@/lib/game-utils';
 import { planPlatformChanges, type PlatformDetailState } from './platform-reconcile';
 import { PlatformDetailFields } from './platform-detail-fields';
+import { PlatformPlaytime } from './platform-playtime';
 import { PlayStatus, OwnershipStatus } from '@/types';
 import type { Tag, UserGame } from '@/types';
 import { ArrowLeft, Save, Loader2, Heart } from 'lucide-react';
@@ -54,14 +54,19 @@ export interface GameEditFormProps {
 
 export function GameEditForm({ game }: GameEditFormProps) {
   const navigate = useNavigate();
+  const { formatDateTime } = useDateFormat();
 
   // Form state
   const [playStatus, setPlayStatus] = useState<PlayStatus>(game.play_status);
   const [personalRating, setPersonalRating] = useState<number | null>(game.personal_rating ?? null);
   const [isLoved, setIsLoved] = useState(game.is_loved);
-  const [platformPlaytimes, setPlatformPlaytimes] = useState<Record<string, number>>(
-    Object.fromEntries(game.platforms.map((p) => [p.id, p.hours_played])),
+  // Undefined leaves the saved value intact, null restores automatic tracking.
+  const [hoursOverrides, setHoursOverrides] = useState<Record<string, number | null | undefined>>(
+    {},
   );
+  const changeHoursOverride = (key: string, value: number | null) => {
+    setHoursOverrides((previous) => ({ ...previous, [key]: value }));
+  };
   const [platformOwnership, setPlatformOwnership] = useState<
     Record<
       string,
@@ -98,12 +103,6 @@ export function GameEditForm({ game }: GameEditFormProps) {
   // Data fetching
   const { data: platforms = [], isLoading: platformsLoading } = useAllPlatforms();
   const { data: tags = [], isLoading: tagsLoading } = useAllTags();
-  const { data: steamSyncConfig } = useSyncConfig(SyncStorefront.STEAM);
-
-  // Check if Steam sync is enabled (non-manual frequency when configured)
-  const isSteamSyncEnabled =
-    steamSyncConfig?.isConfigured && steamSyncConfig?.frequency !== SyncFrequency.MANUAL;
-
   // Mutations
   const updateGame = useUpdateUserGame();
   const addPlatform = useAddPlatformToUserGame();
@@ -132,20 +131,18 @@ export function GameEditForm({ game }: GameEditFormProps) {
     const persisted = game.platforms.find((p) => p.id === s.id);
     const ownership = platformOwnership[s.key];
     return {
-      hoursPlayed: platformPlaytimes[s.key] ?? persisted?.hours_played ?? 0,
+      hoursOverride: hoursOverrides[s.key],
+      hoursPlayed:
+        hoursOverrides[s.key] === null
+          ? (persisted?.playtime?.observed_hours ?? 0)
+          : (hoursOverrides[s.key] ?? persisted?.hours_played ?? 0),
       ownershipStatus:
         ownership?.ownershipStatus ?? persisted?.ownership_status ?? OwnershipStatus.OWNED,
       acquiredDate: ownership?.acquiredDate ?? toDateInputValue(persisted?.acquired_date),
     };
   };
 
-  // Total hours = sum of the per-platform playtime across the selected rows, kept
-  // live so in-progress edits (and newly-added rows) are reflected.
-  const totalHoursPlayed = useMemo(
-    () => activeSelections.reduce((sum, s) => sum + detailFor(s).hoursPlayed, 0),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeSelections, platformPlaytimes],
-  );
+  const totalHoursPlayed = activeSelections.reduce((sum, s) => sum + detailFor(s).hoursPlayed, 0);
 
   const allTags = useMemo(() => {
     const byId = new Map<string, Tag>();
@@ -161,7 +158,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
       await updateGame.mutateAsync({
         id: game.id,
         data: {
-          playStatus,
+          playStatus: playStatus === game.play_status ? undefined : playStatus,
           personalRating,
           isLoved,
           personalNotes: personalNotes || undefined,
@@ -209,6 +206,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
             platform: update.platform,
             storefront: update.storefront,
             hoursPlayed: update.hoursPlayed,
+            clearHoursOverride: update.clearHoursOverride,
             ownershipStatus: update.ownershipStatus,
             acquiredDate: update.acquiredDate,
           },
@@ -381,7 +379,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
               {activeSelections.length > 0 && (
                 <div className="space-y-4 pt-4 border-t">
                   {activeSelections.map((s) => {
-                    const isSteamSynced = isSteamSyncEnabled && s.storefront === 'steam';
+                    const persisted = game.platforms.find((p) => p.id === s.id);
                     const platform = platforms.find((pp) => pp.name === s.platform);
                     const storefront = platform?.storefronts?.find(
                       (sf) => sf.name === s.storefront,
@@ -398,7 +396,8 @@ export function GameEditForm({ game }: GameEditFormProps) {
                         key={s.key}
                         label={label}
                         value={detail}
-                        hoursSynced={isSteamSynced}
+                        disabled={isSaving}
+                        onHoursChange={(hours) => changeHoursOverride(s.key, hours)}
                         onChange={(next) => {
                           setPlatformOwnership((prev) => ({
                             ...prev,
@@ -407,12 +406,28 @@ export function GameEditForm({ game }: GameEditFormProps) {
                               acquiredDate: next.acquiredDate,
                             },
                           }));
-                          setPlatformPlaytimes((prev) => ({
-                            ...prev,
-                            [s.key]: next.hoursPlayed,
-                          }));
                         }}
-                      />
+                      >
+                        {persisted && (
+                          <PlatformPlaytime
+                            platform={{
+                              ...persisted,
+                              hours_played: detail.hoursPlayed,
+                              playtime: {
+                                manual_hours:
+                                  detail.hoursOverride === undefined
+                                    ? (persisted.playtime?.manual_hours ?? null)
+                                    : detail.hoursOverride,
+                                observed_hours: persisted.playtime?.observed_hours ?? null,
+                                observed_at: persisted.playtime?.observed_at ?? null,
+                              },
+                            }}
+                            onRestore={() => changeHoursOverride(s.key, null)}
+                            formatDateTime={formatDateTime}
+                            disabled={isSaving}
+                          />
+                        )}
+                      </PlatformDetailFields>
                     );
                   })}
                 </div>

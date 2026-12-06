@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@/test/test-utils';
+import { fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@/test/test-utils';
 import userEvent from '@testing-library/user-event';
 import { GameEditForm } from './game-edit-form';
 import { PlayStatus, OwnershipStatus } from '@/types';
@@ -54,7 +55,7 @@ vi.mock('@/hooks', () => ({
   useAllPlatforms: () => ({ data: state.platforms, isLoading: false }),
   useAllTags: () => ({ data: state.tags, isLoading: false }),
   useCreateTag: () => ({ mutateAsync: hooks.createTag }),
-  useSyncConfig: () => ({ data: null }),
+  useDateFormat: () => ({ formatDateTime: (value: string) => value }),
 }));
 
 const mockGame: UserGame = {
@@ -273,7 +274,7 @@ describe('GameEditForm', () => {
         data: {
           platform: 'pc',
           storefront: undefined,
-          hoursPlayed: 0,
+          hoursPlayed: undefined,
           ownershipStatus: OwnershipStatus.OWNED,
           acquiredDate: undefined,
         },
@@ -281,6 +282,73 @@ describe('GameEditForm', () => {
     );
     // The existing Steam row is untouched.
     expect(hooks.removePlatform).not.toHaveBeenCalled();
+  });
+
+  it('previews restoring Steam playtime and saves only the clear action for hours', async () => {
+    const user = userEvent.setup();
+    const game = {
+      ...mockGame,
+      platforms: [
+        {
+          ...mockGame.platforms[0],
+          hours_played: 40,
+          playtime: { manual_hours: 40, observed_hours: 36, observed_at: '2026-10-29T12:00:00Z' },
+        },
+      ],
+    };
+    render(<GameEditForm game={game} />);
+
+    expect(screen.getByText('Manual', { exact: true })).toBeVisible();
+    expect(
+      within(screen.getByText('Steam playtime').parentElement!).getByText('36h'),
+    ).toBeVisible();
+    expect(screen.getByText('Last playtime sync')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Use Steam playtime' }));
+    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
+    expect(screen.getByRole('spinbutton', { name: /hours played on/i })).toHaveValue(36);
+    expect(hooks.updatePlatform).not.toHaveBeenCalled();
+    await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+    await waitFor(() =>
+      expect(hooks.updatePlatform).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformAssociationId: 'ugp-1',
+          data: expect.objectContaining({ clearHoursOverride: true, hoursPlayed: undefined }),
+        }),
+      ),
+    );
+  });
+
+  it('lets an automatic Steam game be overridden with zero', async () => {
+    const user = userEvent.setup();
+    const game = {
+      ...mockGame,
+      platforms: [
+        {
+          ...mockGame.platforms[0],
+          hours_played: 36,
+          playtime: { manual_hours: null, observed_hours: 36, observed_at: null },
+        },
+      ],
+    };
+    render(<GameEditForm game={game} />);
+
+    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
+    fireEvent.change(screen.getByRole('spinbutton', { name: /hours played on/i }), {
+      target: { value: '0' },
+    });
+    expect(
+      within(screen.getByText('Manual playtime').parentElement!).getByText('0h'),
+    ).toBeVisible();
+    await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+    await waitFor(() =>
+      expect(hooks.updatePlatform).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformAssociationId: 'ugp-1',
+          data: expect.objectContaining({ hoursPlayed: 0 }),
+        }),
+      ),
+    );
   });
 
   it('saves the selected tags as names via replace-set on save (#1054)', async () => {

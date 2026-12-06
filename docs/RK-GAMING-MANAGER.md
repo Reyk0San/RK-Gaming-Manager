@@ -198,10 +198,21 @@ universelle n’est présumée. Aucun serveur TrueNAS n’a été contacté ou m
 Le nom de projet `rk-gaming-manager`, les volumes propres et le port hôte 8010
 isolent cette stack. Ne pas réutiliser les volumes, le nom de projet, les chemins
 ou la base de l’installation existante. PostgreSQL n’a pas de port hôte ; son
-volume PostgreSQL 18 monte `/var/lib/postgresql`. L’app conserve son UID/GID 10001
-et le tmpfs Legendary. En cas de bind mounts ZFS, prévoir des datasets neufs et
-des ACL adaptées aux UID des images ; ne pas appliquer de changement récursif aux
-datasets existants. Conserver la clé de chiffrement avec les sauvegardes hors DB.
+volume PostgreSQL 18 monte `/var/lib/postgresql` et les données de l’image
+`postgres:18-alpine` résident sous `/var/lib/postgresql/18/docker`. L’app conserve
+son UID/GID 10001 et le tmpfs Legendary. Conserver la clé de chiffrement avec les
+sauvegardes hors DB.
+
+Pour un bind mount sur TrueNAS SCALE, dédier un dataset PostgreSQL et le monter
+sur `/var/lib/postgresql`. Vérifier l’identité de l’image réellement utilisée avec
+`docker run --rm --entrypoint id postgres:18-alpine postgres` (UID/GID 70:70 pour
+l’image Alpine standard). Le processus PostgreSQL doit pouvoir traverser les
+répertoires parents et écrire dans son répertoire de données. Le répertoire
+`18/docker` doit appartenir à PostgreSQL et être en mode `0700` (`0750` si la
+lecture de groupe est requise). Si les ACL du dataset bloquent l’initialisation
+par l’entrypoint, précréer le répertoire de données avec le propriétaire mappé
+et les droits requis. Appliquer ces droits au dataset dédié. Un bind mount de
+`/app/storage` doit pour sa part être accessible en écriture à l’UID/GID 10001.
 
 Préparation future, après revue, sur une machine de build :
 
@@ -216,9 +227,21 @@ revu dans `RK_IMAGE`. Le Dockerfile existant construit la SPA et les deux binair
 Copier le fichier Compose et `.env.rk.example` dans un nouveau dossier de stack,
 nommer les copies `compose.yaml` et `.env`, remplacer les secrets et l’image.
 Utiliser un mot de passe aléatoire et une clé distincte produite par
-`openssl rand -base64 32`. Les variables `DB_*` évitent d’insérer le mot de passe
-dans une URL. Les identifiants IGDB sont optionnels pour démarrer, nécessaires
-aux fonctions d’enrichissement correspondantes.
+`openssl rand -base64 32`. Saisir `RK_DB_PASSWORD` en clair dans le fichier
+`.env` privé. Les guillemets simples préservent les caractères littéraux tels que
+`$` et `#` dans le fichier Compose `.env`. L’application encode le mot de passe
+lorsqu’elle construit l’URL depuis les variables `DB_*`. Le service local utilise
+`DB_SSLMODE=disable` sur le réseau privé du projet Compose. Les identifiants IGDB
+sont optionnels pour démarrer, nécessaires aux fonctions d’enrichissement.
+
+Pour une base externe, définir `RK_DATABASE_URL` avec le mode SSL du serveur
+(par exemple `sslmode=verify-full` avec une CA approuvée). Cette URL est
+prioritaire sur les variables `DB_*`. Encoder les caractères réservés du nom
+d’utilisateur et du mot de passe dans l’URL (par exemple `@` devient `%40` et
+`%` devient `%25`). Pour une CA privée, monter le certificat dans le conteneur
+et indiquer son chemin avec `sslrootcert`. Si la stack utilise exclusivement la
+base externe, retirer le service `db` et la dépendance `app.depends_on.db` de sa
+copie du Compose.
 
 Validation locale sans lancer de service : `docker compose config --quiet`.
 Le lancement éventuel `docker compose up -d` doit se faire dans ce dossier neuf.
@@ -226,13 +249,21 @@ Ouvrir ensuite `/migrate` pour appliquer explicitement les migrations puis
 effectuer le setup administrateur ; le conteneur ne migre pas automatiquement.
 Le bind par défaut `127.0.0.1` attend un reverse proxy HTTPS sur l’hôte. Pour un
 proxy sur une autre machine, sélectionner explicitement une adresse LAN et ses
-règles d’accès ; les cookies Secure exigent HTTPS. Un proxy conteneurisé doit
-avoir un accès réseau explicite à l’app, localhost désignant son propre conteneur.
+règles d’accès. Conserver `RK_SESSION_COOKIE_SECURE=true` derrière le proxy HTTPS
+et accéder à l’application par son URL HTTPS. Pour un essai temporaire en HTTP sur
+un réseau local de confiance, `RK_SESSION_COOKIE_SECURE=false` permet au navigateur
+d’envoyer le cookie de session. Rétablir `true` avant d’ouvrir l’accès via HTTPS.
+Un proxy conteneurisé doit avoir un accès réseau explicite à l’app, localhost
+désignant son propre conteneur.
 Ne pas exposer PostgreSQL ni rendre les secrets dans des captures de configuration.
 
 Prévoir sauvegardes applicatives et DB, copie externe et exercice de restauration
 sur une stack jetable. Ne jamais employer `down -v` sur l’installation existante.
-Cet exemple reste à valider sur TrueNAS/Dockge réels ; aucun déploiement n’a été fait.
+Le commit `6c230cd` a été déployé via Dockge sur TrueNAS SCALE avec PostgreSQL 18.7.
+Pour mettre à jour cette même stack, garder son nom de projet, ses volumes,
+son mot de passe PostgreSQL et sa clé de chiffrement. Appliquer ensemble le
+Compose mis à jour et l’image qui prend en charge `DB_SSLMODE`. Valider la
+configuration sur une stack de test avant sa mise en service.
 
 ## Plan de développement et critères de passage
 

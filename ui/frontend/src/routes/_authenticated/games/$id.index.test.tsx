@@ -4,8 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { Route } from './$id.index';
 
 // vi.hoisted ensures mockNavigate is captured by the vi.mock factory below
-const { mockNavigate } = vi.hoisted(() => ({
+const { mockNavigate, restorePlaytime } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
+  restorePlaytime: vi.fn(),
 }));
 
 // Override the global setup.ts mock for this test file only
@@ -18,8 +19,11 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   };
 });
 
+vi.mock('@/components/games/steam-achievements', () => ({ SteamAchievements: () => null }));
+
 vi.mock('@/hooks', () => ({
   useUserGame: vi.fn(),
+  useUpdatePlatformAssociation: () => ({ mutate: restorePlaytime, isPending: false }),
   useDeleteUserGame: vi.fn(),
   useSettings: vi.fn(),
   useMoveToLibrary: vi.fn(),
@@ -96,6 +100,51 @@ describe('GameDetailPage — Back to Games navigation', () => {
     useAllPlatforms.mockReturnValue({
       data: [],
     } as unknown as ReturnType<typeof useAllPlatforms>);
+  });
+
+  it('restores a zero override on the selected platform and displays the reloaded automatic value', async () => {
+    const user = userEvent.setup();
+    const { useUserGame } = vi.mocked(await import('@/hooks'));
+    const observed = { observed_hours: 36, observed_at: '2026-10-29T12:00:00Z' };
+    const platform = {
+      id: 'steam-platform',
+      platform: 'pc-windows',
+      storefront: 'steam',
+      hours_played: 0,
+      playtime: { ...observed, manual_hours: 0 },
+    };
+    const setGame = (
+      row:
+        | typeof platform
+        | (Omit<typeof platform, 'playtime'> & {
+            playtime: typeof observed & { manual_hours: null };
+          }),
+    ) =>
+      useUserGame.mockReturnValue({
+        data: { ...mockGame, platforms: [row] },
+        isLoading: false,
+        error: null,
+      } as unknown as ReturnType<typeof useUserGame>);
+    const { GameDetailPage } = await import('./$id.index');
+    setGame(platform);
+    const { rerender } = render(<GameDetailPage />);
+
+    expect(screen.getByText('Manual', { exact: true })).toBeVisible();
+    expect(screen.getByText('36h')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Use Steam playtime' }));
+    expect(restorePlaytime).toHaveBeenCalledWith(
+      {
+        userGameId: 'game-123',
+        platformAssociationId: 'steam-platform',
+        data: { clearHoursOverride: true },
+      },
+      expect.any(Object),
+    );
+
+    setGame({ ...platform, hours_played: 36, playtime: { ...observed, manual_hours: null } });
+    rerender(<GameDetailPage />);
+    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
   });
 
   it('navigates to the stored referrer (with filters) when Back is clicked', async () => {
