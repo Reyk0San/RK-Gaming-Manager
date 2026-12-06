@@ -596,14 +596,10 @@ export function GameDetailPage() {
         </CardContent>
       </Card>
 
-      {/* Personal Information Card */}
       {game.platforms.some((p) => p.storefront === 'steam') && (
-        <Card>
-          <CardContent className="pt-6">
-            <SteamAchievements gameId={game.id} />
-          </CardContent>
-        </Card>
+        <SteamAchievements gameId={game.id} />
       )}
+      {/* Personal Information Card */}
       <Card>
         <CardHeader>
           <CardTitle>Your Information</CardTitle>
