@@ -1037,12 +1037,11 @@ func (h *UserGamesHandler) HandleUpdatePlatform(c *echo.Context) error {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "user game not found"})
 	}
 
-	var plat models.UserGamePlatform
-	err := h.db.NewSelect().Model(&plat).
+	exists, err := h.db.NewSelect().Model((*models.UserGamePlatform)(nil)).
 		Where("id = ?", platformID).
 		Where("user_game_id = ?", userGameID).
-		Scan(ctx)
-	if err != nil {
+		Exists(ctx)
+	if err != nil || !exists {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "platform not found"})
 	}
 
@@ -1123,10 +1122,11 @@ func (h *UserGamesHandler) HandleUpdatePlatform(c *echo.Context) error {
 		return h.httpError(c, err)
 	}
 
+	var plat models.UserGamePlatform
 	if err := withPlatformRelations(h.db.NewSelect().Model(&plat)).
-		Where("user_game_platform.id = ?", plat.ID).
+		Where("user_game_platform.id = ?", platformID).
 		Scan(ctx); err != nil {
-		slog.ErrorContext(ctx, "user_games: load platform relations failed", logging.KeyErr, err, "platform_id", plat.ID, logging.Cat(logging.CategoryDB))
+		slog.ErrorContext(ctx, "user_games: load platform relations failed", logging.KeyErr, err, "platform_id", platformID, logging.Cat(logging.CategoryDB))
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load platform")
 	}
 	return c.JSON(http.StatusOK, toUserGamePlatformResponse(plat))
