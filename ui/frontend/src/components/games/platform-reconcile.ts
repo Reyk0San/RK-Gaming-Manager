@@ -93,7 +93,7 @@ export function planPlatformChanges(
         platform: o.platform ?? '',
         storefront: s.storefront,
         hoursPlayed: d.hoursOverride ?? undefined,
-        clearHoursOverride: d.hoursOverride === null || undefined,
+        clearHoursOverride: d.hoursOverride === null ? true : undefined,
         ownershipStatus: ownershipChanged ? d.ownershipStatus : undefined,
         // Carry the value as-is: '' is the explicit "clear to NULL" signal the
         // backend needs; collapsing it to undefined would drop the field and

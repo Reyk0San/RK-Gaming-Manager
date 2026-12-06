@@ -20,7 +20,7 @@ const orig = (
 });
 
 const detail = (
-  hoursOverride: number | undefined = undefined,
+  hoursOverride: number | null | undefined = undefined,
   ownershipStatus = OwnershipStatus.OWNED,
   acquiredDate = '',
 ): PlatformDetailState => ({ hoursOverride, ownershipStatus, acquiredDate });
@@ -149,6 +149,26 @@ describe('planPlatformChanges', () => {
       },
     ]);
   });
+
+  it.each([
+    { hoursOverride: null, clearHoursOverride: true, hoursPlayed: undefined },
+    { hoursOverride: undefined, clearHoursOverride: undefined, hoursPlayed: undefined },
+    { hoursOverride: 0, clearHoursOverride: undefined, hoursPlayed: 0 },
+    { hoursOverride: 12, clearHoursOverride: undefined, hoursPlayed: 12 },
+  ])(
+    'plans an update for hoursOverride=$hoursOverride',
+    ({ hoursOverride, clearHoursOverride, hoursPlayed }) => {
+      const original = [orig('ugp-1', 'pc', 'steam', { hours_played: 5 })];
+      const selections = [{ key: 'ugp-1', id: 'ugp-1', platform: 'pc', storefront: 'steam' }];
+      const details = { 'ugp-1': detail(hoursOverride, OwnershipStatus.BORROWED) };
+
+      const { updates } = planPlatformChanges(original, selections, details);
+
+      expect(updates).toHaveLength(1);
+      expect(updates[0].clearHoursOverride).toBe(clearHoursOverride);
+      expect(updates[0].hoursPlayed).toBe(hoursPlayed);
+    },
+  );
 
   it('emits an update when ownership or hours change', () => {
     const original = [orig('ugp-1', 'pc', 'steam', { hours_played: 5 })];
