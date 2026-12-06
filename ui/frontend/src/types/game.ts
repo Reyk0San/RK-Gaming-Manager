@@ -73,6 +73,12 @@ export interface Game {
   updated_at: string;
 }
 
+export interface PlatformPlaytime {
+  manual_hours: number | null;
+  observed_hours: number | null;
+  observed_at: string | null;
+}
+
 export interface UserGamePlatform {
   id: string;
   platform?: string;
@@ -82,6 +88,7 @@ export interface UserGamePlatform {
   store_url?: string;
   is_available: boolean;
   hours_played: number;
+  playtime?: PlatformPlaytime;
   achievements_unlocked?: number | null;
   achievements_total?: number | null;
   ownership_status: OwnershipStatus;

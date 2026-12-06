@@ -16,6 +16,7 @@ func TestLoad_DatabaseURLFromIndividualVars(t *testing.T) {
 	t.Setenv("DB_USER", "myuser")
 	t.Setenv("DB_PASSWORD", "p@ss word!")
 	t.Setenv("DB_NAME", "mydb")
+	t.Setenv("DB_SSLMODE", "disable")
 	// Required fields.
 	t.Setenv("DB_ENCRYPTION_KEY", "test-db-encryption-key-32-bytes!!")
 	t.Setenv("IGDB_CLIENT_ID", "testclientid")
@@ -27,14 +28,15 @@ func TestLoad_DatabaseURLFromIndividualVars(t *testing.T) {
 	}
 
 	// Password and user must be percent-encoded; special chars in password.
-	want := "postgresql://myuser:p%40ss%20word%21@db.example.com:5433/mydb"
+	want := "postgresql://myuser:p%40ss%20word%21@db.example.com:5433/mydb?sslmode=disable"
 	if cfg.DatabaseURL != want {
 		t.Errorf("DatabaseURL = %q; want %q", cfg.DatabaseURL, want)
 	}
 }
 
 func TestLoad_DatabaseURLExplicit(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgresql://override:pass@host/db")
+	t.Setenv("DB_SSLMODE", "disable")
+	t.Setenv("DATABASE_URL", "postgresql://override:p%40ss@host/db?sslmode=verify-full")
 	t.Setenv("DB_ENCRYPTION_KEY", "test-db-encryption-key-32-bytes!!")
 	t.Setenv("IGDB_CLIENT_ID", "testclientid")
 	t.Setenv("IGDB_CLIENT_SECRET", "testclientsecret")
@@ -43,7 +45,7 @@ func TestLoad_DatabaseURLExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error: %v", err)
 	}
-	const wantURL = "postgresql://override:pass@host/db"
+	const wantURL = "postgresql://override:p%40ss@host/db?sslmode=verify-full"
 	if cfg.DatabaseURL != wantURL {
 		t.Errorf("DatabaseURL = %q; want %q", cfg.DatabaseURL, wantURL)
 	}

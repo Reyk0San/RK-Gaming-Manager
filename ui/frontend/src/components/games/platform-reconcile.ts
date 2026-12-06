@@ -1,10 +1,11 @@
 import type { UserGamePlatform } from '@/types';
 import { OwnershipStatus } from '@/types';
+import { toDateInputValue } from '@/lib/game-utils';
 import type { PlatformSelection } from '@/components/ui/platform-selector';
 
 /** Per-row ownership/playtime state as edited in the form, keyed by row id. */
 export interface PlatformDetailState {
-  hoursPlayed: number;
+  hoursOverride?: number | null;
   ownershipStatus: OwnershipStatus;
   acquiredDate: string; // '' when none
 }
@@ -13,17 +14,18 @@ interface PlatformChangeSet {
   adds: {
     platform: string;
     storefront?: string;
-    hoursPlayed: number;
+    hoursPlayed?: number;
     ownershipStatus: OwnershipStatus;
     acquiredDate?: string;
   }[];
   removes: { id: string }[];
   updates: {
     id: string;
+    clearHoursOverride?: boolean;
     platform: string;
     storefront?: string;
-    hoursPlayed: number;
-    ownershipStatus: OwnershipStatus;
+    hoursPlayed?: number;
+    ownershipStatus?: OwnershipStatus;
     acquiredDate?: string;
   }[];
 }
@@ -50,20 +52,22 @@ export function planPlatformChanges(
     .filter((s) => !s.id)
     .map((s) => {
       const d = details[s.key] ?? {
-        hoursPlayed: 0,
         ownershipStatus: OwnershipStatus.OWNED,
         acquiredDate: '',
       };
       return {
         platform: s.platform,
         storefront: s.storefront,
-        hoursPlayed: d.hoursPlayed,
+        hoursPlayed: d.hoursOverride ?? undefined,
         ownershipStatus: d.ownershipStatus,
         acquiredDate: d.acquiredDate || undefined,
       };
     });
 
-  const removes = original.filter((o) => !currentIds.has(o.id)).map((o) => ({ id: o.id }));
+  // Rows without a platform are absent from the selector and cannot be removed there.
+  const removes = original
+    .filter((o) => o.platform && !currentIds.has(o.id))
+    .map((o) => ({ id: o.id }));
 
   const updates: PlatformChangeSet['updates'] = [];
   // Caller guarantees at most one selection per persisted id (one row -> one selection).
@@ -72,29 +76,29 @@ export function planPlatformChanges(
     const o = original.find((p) => p.id === s.id);
     if (!o) continue;
 
-    const d = details[s.key] ?? {
-      hoursPlayed: o.hours_played,
-      ownershipStatus: o.ownership_status,
-      acquiredDate: o.acquired_date ?? '',
-    };
+    const acquiredDate = toDateInputValue(o.acquired_date);
+    const d = details[s.key] ?? { ownershipStatus: o.ownership_status, acquiredDate };
+    const ownershipChanged = o.ownership_status !== d.ownershipStatus;
+    const dateChanged = acquiredDate !== d.acquiredDate;
 
     const changed =
       (o.storefront ?? '') !== (s.storefront ?? '') ||
-      o.hours_played !== d.hoursPlayed ||
-      o.ownership_status !== d.ownershipStatus ||
-      (o.acquired_date ?? '') !== d.acquiredDate;
+      d.hoursOverride !== undefined ||
+      ownershipChanged ||
+      dateChanged;
 
     if (changed) {
       updates.push({
         id: s.id,
         platform: o.platform ?? '',
         storefront: s.storefront,
-        hoursPlayed: d.hoursPlayed,
-        ownershipStatus: d.ownershipStatus,
+        hoursPlayed: d.hoursOverride ?? undefined,
+        clearHoursOverride: d.hoursOverride === null ? true : undefined,
+        ownershipStatus: ownershipChanged ? d.ownershipStatus : undefined,
         // Carry the value as-is: '' is the explicit "clear to NULL" signal the
         // backend needs; collapsing it to undefined would drop the field and
         // leave a previously-set date in place (#849).
-        acquiredDate: d.acquiredDate,
+        acquiredDate: dateChanged ? d.acquiredDate : undefined,
       });
     }
   }

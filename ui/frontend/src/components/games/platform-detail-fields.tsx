@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -30,9 +31,9 @@ export interface PlatformDetailFieldsProps {
   label: string;
   value: PlatformDetail;
   onChange: (next: PlatformDetail) => void;
-  /** When true, the hours input is disabled and labelled "(Synced)". */
-  hoursSynced?: boolean;
+  onHoursChange?: (hours: number) => void;
   disabled?: boolean;
+  children?: ReactNode;
 }
 
 /**
@@ -43,8 +44,9 @@ export function PlatformDetailFields({
   label,
   value,
   onChange,
-  hoursSynced = false,
+  onHoursChange,
   disabled = false,
+  children,
 }: PlatformDetailFieldsProps) {
   return (
     <div className="p-4 rounded-lg border bg-muted/30">
@@ -85,21 +87,30 @@ export function PlatformDetailFields({
 
         {/* Hours Played */}
         <div className="space-y-1">
-          <Label className="text-xs text-muted-foreground">Hours{hoursSynced && ' (Synced)'}</Label>
+          <Label className="text-xs text-muted-foreground">Hours</Label>
           <div className="flex items-center gap-2">
             <Input
+              aria-label={`Hours played on ${label}`}
               type="number"
               min="0"
               step="0.5"
               className="h-9 w-24"
               value={value.hoursPlayed}
-              onChange={(e) => onChange({ ...value, hoursPlayed: parseFloat(e.target.value) || 0 })}
-              disabled={disabled || hoursSynced}
+              onChange={(e) => {
+                const hoursPlayed = parseFloat(e.target.value) || 0;
+                if (onHoursChange) {
+                  onHoursChange(hoursPlayed);
+                } else {
+                  onChange({ ...value, hoursPlayed });
+                }
+              }}
+              disabled={disabled}
             />
             <span className="text-sm text-muted-foreground">hrs</span>
           </div>
         </div>
       </div>
+      {children && <div className="mt-4 border-t pt-3">{children}</div>}
     </div>
   );
 }

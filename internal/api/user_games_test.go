@@ -9,6 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/drzero42/nexorious/internal/usergame"
 
 	"github.com/uptrace/bun"
 )
@@ -2564,4 +2567,125 @@ func TestListUserGamesTimeToBeatFilter(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPlatformPlaytimeOverrideRoundTrip(t *testing.T) {
+	truncateAllTables(t)
+	ctx := context.Background()
+	e := newTestEcho(t, testDB, testCfg())
+	user, token := setupUserGamesUser(t, testDB, e, "playtime")
+	other, otherToken := setupUserGamesUser(t, testDB, e, "playtime-other")
+	game := insertTestGame(t, testDB, "Playtime round trip")
+	insertTestUserGame(t, testDB, "playtime-game", user, int(game))
+	insertTestUserGame(t, testDB, "other-playtime-game", other, int(game))
+	pc, steam := "pc-windows", "steam"
+	insertTestUserGamePlatform(t, testDB, "steam-playtime", "playtime-game", &pc, &steam)
+	insertTestUserGamePlatform(t, testDB, "other-platform", "playtime-game", &pc, nil)
+	insertTestUserGamePlatform(t, testDB, "other-user-platform", "other-playtime-game", &pc, &steam)
+
+	const gamePath = "/api/user-games/playtime-game"
+	const steamPath = gamePath + "/platforms/steam-playtime"
+	const otherPlatformPath = gamePath + "/platforms/other-platform"
+	type platformResponse struct {
+		ID       string   `json:"id"`
+		Hours    *float64 `json:"hours_played"`
+		Playtime struct {
+			Manual   *float64   `json:"manual_hours"`
+			Observed *float64   `json:"observed_hours"`
+			At       *time.Time `json:"observed_at"`
+		} `json:"playtime"`
+	}
+	assertHours := func(p platformResponse, effective, manual, observed *float64) {
+		t.Helper()
+		for _, field := range []struct {
+			name      string
+			got, want *float64
+		}{
+			{"effective", p.Hours, effective},
+			{"manual", p.Playtime.Manual, manual},
+			{"observed", p.Playtime.Observed, observed},
+		} {
+			switch {
+			case field.got == nil && field.want == nil:
+			case field.got != nil && field.want != nil && *field.got == *field.want:
+			default:
+				t.Fatalf("%s playtime for %s: got %v, want %v", field.name, p.ID, field.got, field.want)
+			}
+		}
+		if (p.Playtime.At != nil) != (observed != nil) {
+			t.Fatalf("playtime timestamp for %s: %v", p.ID, p.Playtime.At)
+		}
+	}
+	read := func(path, token string) map[string]platformResponse {
+		t.Helper()
+		rec := getAuth(t, e, path, token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		var payload struct{ Platforms []platformResponse }
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		rows := make(map[string]platformResponse)
+		for _, p := range payload.Platforms {
+			rows[p.ID] = p
+		}
+		return rows
+	}
+	update := func(path, token string, body map[string]any, status int) platformResponse {
+		t.Helper()
+		rec := putJSONAuth(t, e, path, body, token)
+		if rec.Code != status {
+			t.Fatalf("PUT %s: got %d, want %d: %s", path, rec.Code, status, rec.Body.String())
+		}
+		var p platformResponse
+		if status == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return p
+	}
+	at := time.Now().UTC().Truncate(time.Second)
+	sync := func(userID string, hours float64, at time.Time) {
+		t.Helper()
+		_, err := usergame.Acquire(ctx, testDB, usergame.AcquireParams{
+			UserID: userID, GameID: game, Mode: usergame.ModeUpsert,
+			Platforms: []usergame.PlatformInput{{
+				Platform: &pc, Storefront: &steam, HoursPlayed: &hours,
+				ObservedAt: &at, SyncFromSource: true,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	hours := func(h float64) *float64 { return &h }
+	clear := map[string]any{"clear_hours_override": true}
+	sync(user, 36, at)
+	sync(other, 8, at)
+	assertHours(read(gamePath, token)["steam-playtime"], hours(36), nil, hours(36))
+	assertHours(update(steamPath, token, map[string]any{"hours_played": 40}, http.StatusOK), hours(40), hours(40), hours(36))
+	sync(user, 36, at)
+	assertHours(read(gamePath, token)["steam-playtime"], hours(40), hours(40), hours(36))
+	next := at.Add(time.Hour)
+	sync(user, 38, next)
+	assertHours(update(otherPlatformPath, token, map[string]any{"hours_played": 9}, http.StatusOK), hours(9), hours(9), nil)
+	update(steamPath, otherToken, clear, http.StatusNotFound)
+	update("/api/user-games/other-playtime-game/platforms/steam-playtime", otherToken, clear, http.StatusNotFound)
+	assertHours(read(gamePath, token)["steam-playtime"], hours(40), hours(40), hours(38))
+	cleared := update(steamPath, token, clear, http.StatusOK)
+	assertHours(cleared, hours(38), nil, hours(38))
+	if !cleared.Playtime.At.Equal(next) {
+		t.Fatalf("clear changed observation timestamp: %v", cleared.Playtime.At)
+	}
+	rows := read(gamePath, token)
+	assertHours(rows["steam-playtime"], hours(38), nil, hours(38))
+	assertHours(rows["other-platform"], hours(9), hours(9), nil)
+	assertHours(read("/api/user-games/other-playtime-game", otherToken)["other-user-platform"], hours(8), nil, hours(8))
+	assertHours(update(steamPath, token, map[string]any{"hours_played": 0}, http.StatusOK), hours(0), hours(0), hours(38))
+	sync(user, 39, next.Add(time.Hour))
+	assertHours(read(gamePath, token)["steam-playtime"], hours(0), hours(0), hours(39))
+	assertHours(update(otherPlatformPath, token, clear, http.StatusOK), nil, nil, nil)
+	assertHours(read(gamePath, token)["other-platform"], nil, nil, nil)
 }

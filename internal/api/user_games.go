@@ -48,8 +48,15 @@ type createUserGameRequest struct {
 	Platforms      []platformRequest `json:"platforms"`
 }
 
+type playtimeResponse struct {
+	ManualHours   *float64   `json:"manual_hours"`
+	ObservedHours *float64   `json:"observed_hours"`
+	ObservedAt    *time.Time `json:"observed_at"`
+}
+
 // userGamePlatformResponse is the API DTO for a user game platform entry with nested detail objects.
 type userGamePlatformResponse struct {
+	Playtime             playtimeResponse    `json:"playtime"`
 	ID                   string              `json:"id"`
 	UserGameID           string              `json:"user_game_id"`
 	Platform             *string             `json:"platform"`
@@ -85,6 +92,13 @@ func toUserGamePlatformResponse(ugp models.UserGamePlatform) userGamePlatformRes
 		SyncFromSource:       ugp.SyncFromSource,
 		CreatedAt:            ugp.CreatedAt,
 		UpdatedAt:            ugp.UpdatedAt,
+	}
+	if ugp.ManualProgress != nil {
+		resp.Playtime.ManualHours = ugp.ManualProgress.HoursPlayed
+	}
+	if ugp.ObservedProgress != nil && ugp.ObservedProgress.HoursPlayed != nil {
+		resp.Playtime.ObservedHours = ugp.ObservedProgress.HoursPlayed
+		resp.Playtime.ObservedAt = &ugp.ObservedProgress.ObservedAt
 	}
 	if ugp.PlatformRecord != nil {
 		pr := toPlatformResponse(*ugp.PlatformRecord)
@@ -922,10 +936,8 @@ func (h *UserGamesHandler) HandleListPlatforms(c *echo.Context) error {
 	}
 
 	var platforms []models.UserGamePlatform
-	err := h.db.NewSelect().Model(&platforms).
-		Where("user_game_id = ?", userGameID).
-		Relation("PlatformRecord").
-		Relation("StorefrontRecord").
+	err := withPlatformRelations(h.db.NewSelect().Model(&platforms)).
+		Where("user_game_platform.user_game_id = ?", userGameID).
 		Scan(ctx)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "database error"})
@@ -1005,10 +1017,8 @@ func (h *UserGamesHandler) HandleCreatePlatform(c *echo.Context) error {
 	}
 
 	var plat models.UserGamePlatform
-	if err := h.db.NewSelect().Model(&plat).
-		Where("id = ?", res.PlatformID).
-		Relation("PlatformRecord").
-		Relation("StorefrontRecord").
+	if err := withPlatformRelations(h.db.NewSelect().Model(&plat)).
+		Where("user_game_platform.id = ?", res.PlatformID).
 		Scan(ctx); err != nil {
 		slog.ErrorContext(ctx, "user_games: load platform relations failed", logging.KeyErr, err, "platform_id", res.PlatformID, logging.Cat(logging.CategoryDB))
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load platform")
@@ -1027,12 +1037,11 @@ func (h *UserGamesHandler) HandleUpdatePlatform(c *echo.Context) error {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "user game not found"})
 	}
 
-	var plat models.UserGamePlatform
-	err := h.db.NewSelect().Model(&plat).
+	exists, err := h.db.NewSelect().Model((*models.UserGamePlatform)(nil)).
 		Where("id = ?", platformID).
 		Where("user_game_id = ?", userGameID).
-		Scan(ctx)
-	if err != nil {
+		Exists(ctx)
+	if err != nil || !exists {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "platform not found"})
 	}
 
@@ -1113,12 +1122,11 @@ func (h *UserGamesHandler) HandleUpdatePlatform(c *echo.Context) error {
 		return h.httpError(c, err)
 	}
 
-	if err := h.db.NewSelect().Model(&plat).
-		Where("id = ?", plat.ID).
-		Relation("PlatformRecord").
-		Relation("StorefrontRecord").
+	var plat models.UserGamePlatform
+	if err := withPlatformRelations(h.db.NewSelect().Model(&plat)).
+		Where("user_game_platform.id = ?", platformID).
 		Scan(ctx); err != nil {
-		slog.ErrorContext(ctx, "user_games: load platform relations failed", logging.KeyErr, err, "platform_id", plat.ID, logging.Cat(logging.CategoryDB))
+		slog.ErrorContext(ctx, "user_games: load platform relations failed", logging.KeyErr, err, "platform_id", platformID, logging.Cat(logging.CategoryDB))
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load platform")
 	}
 	return c.JSON(http.StatusOK, toUserGamePlatformResponse(plat))

@@ -855,6 +855,30 @@ describe('games.ts', () => {
   });
 
   describe('updatePlatformAssociation', () => {
+    it('sends only the clear flag and keeps the returned observation', async () => {
+      server.use(
+        http.put(`${API_URL}/user-games/user-game-123/platforms/ugp-1`, async ({ request }) => {
+          expect(await request.json()).toEqual({ clear_hours_override: true });
+          return HttpResponse.json({
+            ...mockUserGamePlatformApi,
+            hours_played: 36,
+            playtime: {
+              manual_hours: null,
+              observed_hours: 36,
+              observed_at: '2026-10-29T12:00:00Z',
+            },
+          });
+        }),
+      );
+
+      const result = await updatePlatformAssociation('user-game-123', 'ugp-1', {
+        clearHoursOverride: true,
+      });
+      expect(result.hours_played).toBe(36);
+      expect(result.playtime?.manual_hours).toBeNull();
+      expect(result.playtime?.observed_hours).toBe(36);
+    });
+
     it('updates platform association', async () => {
       server.use(
         http.put(`${API_URL}/user-games/user-game-123/platforms/ugp-1`, async ({ request }) => {
