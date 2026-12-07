@@ -1,0 +1,326 @@
+import { useId, useState } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  LayoutGrid,
+  List,
+  Search,
+  Trophy,
+} from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
+import { useDateFormat } from '@/hooks/use-date-format';
+import { cn } from '@/lib/utils';
+import { AchievementEntry } from './achievement-entry';
+import { AchievementSummary } from './achievement-summary';
+import type {
+  AchievementPage,
+  AchievementQuery,
+  AchievementSort,
+  AchievementStatus,
+} from './types';
+
+const PAGE_SIZE = 24;
+const PREFERENCES_KEY = 'rk-achievements-display';
+const statuses: { value: AchievementStatus; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'unlocked', label: 'Unlocked' },
+  { value: 'locked', label: 'Locked' },
+];
+const sorts: { value: AchievementSort; label: string }[] = [
+  { value: 'name', label: 'Name (A–Z)' },
+  { value: 'date', label: 'Unlock date (newest)' },
+  { value: 'status', label: 'Status (unlocked first)' },
+];
+
+interface DisplayPreferences {
+  open: boolean;
+  layout: 'grid' | 'list';
+  sort: AchievementSort;
+}
+
+function readPreferences(): DisplayPreferences {
+  const defaults: DisplayPreferences = { open: true, layout: 'grid', sort: 'name' };
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREFERENCES_KEY) ?? 'null');
+    return {
+      open: saved?.open !== false,
+      layout: saved?.layout === 'list' ? 'list' : 'grid',
+      sort: saved?.sort === 'date' || saved?.sort === 'status' ? saved.sort : 'name',
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+interface AchievementPanelProps {
+  source: string;
+  queryKey: readonly string[];
+  loadPage: (query: AchievementQuery, signal: AbortSignal) => Promise<AchievementPage>;
+}
+
+export function AchievementPanel({ source, queryKey, loadPage }: AchievementPanelProps) {
+  const headingId = useId();
+  const { formatDate, formatDateTime } = useDateFormat();
+  const [preferences, setPreferences] = useState(readPreferences);
+  const [status, setStatus] = useState<AchievementStatus>('all');
+  const [search, setSearch] = useState('');
+  const [offset, setOffset] = useState(0);
+  const request = {
+    status,
+    sort: preferences.sort,
+    search: search.trim(),
+    offset,
+    limit: PAGE_SIZE,
+  };
+
+  const { data, isPending, isError, isPlaceholderData, refetch } = useQuery({
+    queryKey: [...queryKey, request],
+    queryFn: ({ signal }) => loadPage(request, signal),
+    enabled: preferences.open,
+    placeholderData: keepPreviousData,
+  });
+  const hasProgress = data?.unlocked != null && data.total != null;
+  const loading = isPending || isPlaceholderData;
+
+  function updatePreferences(changes: Partial<DisplayPreferences>) {
+    const next = { ...preferences, ...changes };
+    setPreferences(next);
+    try {
+      localStorage.setItem(PREFERENCES_KEY, JSON.stringify(next));
+    } catch {
+      // The current view still works when storage is disabled.
+    }
+  }
+
+  return (
+    <Card>
+      <Collapsible open={preferences.open} onOpenChange={(open) => updatePreferences({ open })}>
+        <section aria-labelledby={headingId}>
+          <div className="px-4 pt-4 sm:px-6">
+            <h2>
+              <CollapsibleTrigger
+                aria-labelledby={headingId}
+                aria-describedby={`${headingId}-source`}
+                className="group flex min-h-11 w-full items-center gap-3 rounded-md py-1 text-left focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <span className="grid size-10 shrink-0 place-items-center rounded-lg border bg-muted/50">
+                  <Trophy aria-hidden="true" className="size-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span id={headingId} className="block text-lg font-semibold leading-tight">
+                    Achievements
+                  </span>
+                  <span
+                    id={`${headingId}-source`}
+                    className="block text-sm font-normal text-muted-foreground"
+                  >
+                    {data?.platform ? `${data.platform} · ${source}` : source}
+                  </span>
+                </span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-5 shrink-0 text-muted-foreground group-data-[state=open]:rotate-180"
+                />
+              </CollapsibleTrigger>
+            </h2>
+          </div>
+          <CollapsibleContent>
+            <CardContent className="space-y-4 px-4 pt-4 sm:px-6">
+              {data?.unlocked != null && data.total != null && (
+                <AchievementSummary
+                  unlocked={data.unlocked}
+                  total={data.total}
+                  syncedAt={data.syncedAt}
+                  formatDateTime={formatDateTime}
+                />
+              )}
+              {(hasProgress || isPending || isError) && (
+                <div className="space-y-3">
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <div className="relative min-w-0 flex-1">
+                      <Search
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-3.5 left-3 size-4 text-muted-foreground"
+                      />
+                      <Input
+                        type="search"
+                        aria-label="Search achievements"
+                        placeholder="Search achievements"
+                        className="h-11 pl-9 text-base sm:text-sm"
+                        value={search}
+                        onChange={(event) => {
+                          setSearch(event.target.value);
+                          setOffset(0);
+                        }}
+                      />
+                    </div>
+                    <select
+                      aria-label="Sort achievements"
+                      className="h-11 min-w-0 rounded-md border border-input bg-background px-3 text-base shadow-xs focus-visible:outline-2 focus-visible:outline-ring sm:text-sm"
+                      value={preferences.sort}
+                      onChange={(event) => {
+                        updatePreferences({ sort: event.target.value as AchievementSort });
+                        setOffset(0);
+                      }}
+                    >
+                      {sorts.map(({ value, label }) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      role="group"
+                      aria-label="Achievement status"
+                      className="flex flex-wrap gap-1"
+                    >
+                      {statuses.map(({ value, label }) => (
+                        <Button
+                          key={value}
+                          type="button"
+                          variant={status === value ? 'secondary' : 'ghost'}
+                          size="sm"
+                          className="min-h-11"
+                          aria-pressed={status === value}
+                          onClick={() => {
+                            setStatus(value);
+                            setOffset(0);
+                          }}
+                        >
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Achievement layout"
+                      className="flex rounded-lg border p-0.5"
+                    >
+                      {(
+                        [
+                          { value: 'grid', label: 'Grid', Icon: LayoutGrid },
+                          { value: 'list', label: 'List', Icon: List },
+                        ] as const
+                      ).map(({ value, label, Icon }) => (
+                        <Button
+                          key={value}
+                          type="button"
+                          variant={preferences.layout === value ? 'secondary' : 'ghost'}
+                          size="sm"
+                          className="min-h-11"
+                          aria-pressed={preferences.layout === value}
+                          onClick={() => updatePreferences({ layout: value })}
+                        >
+                          <Icon aria-hidden="true" />
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div aria-busy={loading}>
+                {loading ? (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
+                  >
+                    Loading achievements…
+                  </p>
+                ) : isError ? (
+                  <div role="alert" className="space-y-3 rounded-lg border p-4 text-sm">
+                    <p>Achievements could not be loaded.</p>
+                    <Button type="button" variant="outline" onClick={() => void refetch()}>
+                      Retry
+                    </Button>
+                  </div>
+                ) : !hasProgress ? (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
+                  >
+                    Achievements unavailable. They will appear after a successful sync.
+                  </p>
+                ) : data.items.length === 0 ? (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
+                  >
+                    {data.total === 0
+                      ? 'This game has no achievements.'
+                      : data.filteredTotal === 0
+                        ? 'No achievements match your search and filters.'
+                        : 'This page has no achievements.'}
+                  </p>
+                ) : (
+                  <ul
+                    aria-label={`Achievements ${preferences.layout}`}
+                    role="list"
+                    className={cn(
+                      preferences.layout === 'grid'
+                        ? 'grid gap-2 sm:grid-cols-2 lg:grid-cols-3'
+                        : 'divide-y overflow-hidden rounded-lg border',
+                    )}
+                  >
+                    {data.items.map((achievement) => (
+                      <AchievementEntry
+                        key={achievement.id}
+                        achievement={achievement}
+                        layout={preferences.layout}
+                        formatDate={formatDate}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {hasProgress && !isError && (data.filteredTotal > PAGE_SIZE || offset > 0) && (
+                <nav
+                  aria-label="Achievements pagination"
+                  className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+                >
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {!loading &&
+                      data.items.length > 0 &&
+                      `${offset + 1}–${offset + data.items.length} of ${data.filteredTotal}`}
+                  </p>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      disabled={offset === 0 || loading}
+                      onClick={() => setOffset((value) => Math.max(0, value - PAGE_SIZE))}
+                    >
+                      <ChevronLeft aria-hidden="true" /> Previous
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      disabled={!data.hasMore || loading}
+                      onClick={() => setOffset((value) => value + PAGE_SIZE)}
+                    >
+                      Next <ChevronRight aria-hidden="true" />
+                    </Button>
+                  </div>
+                </nav>
+              )}
+            </CardContent>
+          </CollapsibleContent>
+        </section>
+      </Collapsible>
+    </Card>
+  );
+}

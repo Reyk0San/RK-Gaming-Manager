@@ -177,6 +177,63 @@ func TestSteamProgressPersistenceIsolationAndAPI(t *testing.T) {
 	if hours != 1 || count != 0 || account != "account-b" {
 		t.Fatalf("mixed account totals: %v/%v/%s", hours, count, account)
 	}
+	t.Run("query before pagination", func(t *testing.T) {
+		accountB.Achievements = []steamprogress.Achievement{
+			{ID: "Z", Title: "Zenith", Unlocked: true, UnlockedAt: &at},
+			{ID: "A", Title: "Atlas", Description: "Find the hidden cache"},
+			{ID: "B", Title: "Beacon", Unlocked: true, UnlockedAt: &newAt},
+			{ID: "C", Title: "Cache hunter", Unlocked: true},
+		}
+		if err := steamprogress.Save(ctx, testDB, u, "steam-config", "steam-external", &credentialsB, accountB); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			query, id string
+			filtered  int
+			more      bool
+		}{
+			{"sort=name&limit=1", "A", 4, true},
+			{"sort=name&limit=1&offset=1", "B", 4, true},
+			{"sort=date&limit=1", "B", 4, true},
+			{"sort=date&status=unlocked&limit=1&offset=2", "C", 3, false},
+			{"sort=status&limit=1&offset=3", "A", 4, false},
+			{"q=%20CACHE%20&status=locked&limit=1", "A", 1, false},
+			{"q=cache&status=unlocked&limit=1", "C", 1, false},
+			{"q=missing&limit=1", "", 0, false},
+		} {
+			t.Run(tc.query, func(t *testing.T) {
+				rec := getAuth(t, e, path+"?"+tc.query, token)
+				var result struct {
+					Platform     string                      `json:"platform"`
+					Unlocked     int                         `json:"achievements_unlocked"`
+					Total        int                         `json:"achievements_total"`
+					Filtered     int                         `json:"filtered_total"`
+					HasMore      bool                        `json:"has_more"`
+					Achievements []steamprogress.Achievement `json:"achievements"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK {
+					t.Fatalf("lookup: %d %s (%v)", rec.Code, rec.Body.String(), err)
+				}
+				if result.Platform == "" || result.Total != 4 || result.Unlocked != 3 ||
+					result.Filtered != tc.filtered || result.HasMore != tc.more {
+					t.Fatalf("unexpected summary or pagination: %s", rec.Body.String())
+				}
+				if tc.id == "" {
+					if len(result.Achievements) != 0 {
+						t.Fatalf("expected no matches: %s", rec.Body.String())
+					}
+				} else if len(result.Achievements) != 1 || result.Achievements[0].ID != tc.id {
+					t.Fatalf("wanted achievement %q: %s", tc.id, rec.Body.String())
+				}
+			})
+		}
+		for _, query := range []string{"status=invalid", "sort=invalid"} {
+			if rec := getAuth(t, e, path+"?"+query, token); rec.Code != http.StatusBadRequest {
+				t.Fatalf("invalid query %q: %d", query, rec.Code)
+			}
+		}
+	})
+
 }
 
 func TestSteamProgressMigrationRoundTrip(t *testing.T) {
