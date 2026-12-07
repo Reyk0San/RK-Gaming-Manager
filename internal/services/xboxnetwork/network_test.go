@@ -41,7 +41,7 @@ func TestSafeTransportErrors(t *testing.T) {
 				return nil, &url.Error{Op: "POST", URL: "https://private.invalid/?key=" + private, Err: tc.err}
 			})}
 			r := newReport()
-			err := runAccess(context.Background(), c, "11111111-1111-4111-8111-111111111111", func(string) error { t.Fatal("unexpected challenge"); return nil }, r)
+			err := runAccess(context.Background(), c, "11111111-1111-4111-8111-111111111111", func(string, string) error { t.Fatal("unexpected challenge"); return nil }, r)
 			raw, _ := json.Marshal(r)
 			if err == nil || !strings.Contains(err.Error(), tc.category) || r["oauth"].Diagnostic != tc.category || r["oauth"].HTTP != 0 || strings.Contains(string(raw)+err.Error(), private) {
 				t.Fatalf("incorrect classification for %s", tc.name)
@@ -66,7 +66,7 @@ func TestDeviceHTTPFailuresKeepOnlySafeFields(t *testing.T) {
 			return &http.Response{StatusCode: tc.code, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 		})}
 		r := newReport()
-		err := runAccess(context.Background(), c, "11111111-1111-4111-8111-111111111111", func(string) error { t.Fatal("unexpected challenge"); return nil }, r)
+		err := runAccess(context.Background(), c, "11111111-1111-4111-8111-111111111111", func(string, string) error { t.Fatal("unexpected challenge"); return nil }, r)
 		raw, _ := json.Marshal(r)
 		if err == nil || r["oauth"].Diagnostic != tc.diagnostic || r["oauth"].HTTP != tc.code || r["oauth"].Status != tc.status || strings.Contains(string(raw)+err.Error(), "SECRET") {
 			t.Errorf("unexpected report for HTTP %d", tc.code)

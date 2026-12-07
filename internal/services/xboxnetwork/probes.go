@@ -25,6 +25,8 @@ func (p *probes) get(name, endpoint, version string, dst any) bool {
 		return false
 	}
 	headers := http.Header{}
+	headers.Set("Accept", "application/json")
+	headers.Set("Accept-Language", "en-US")
 	if version != "" {
 		headers.Set("Authorization", p.auth)
 		headers.Set("x-xbl-contract-version", version)
@@ -41,18 +43,34 @@ func (p *probes) get(name, endpoint, version string, dst any) bool {
 type page struct {
 	Titles       []json.RawMessage
 	Achievements []json.RawMessage
-	PagingInfo   struct {
-		ContinuationToken string
+	PagingInfo   *struct {
+		ContinuationToken json.RawMessage
 		TotalRecords      *int
 	}
 }
 
 func (p *probes) pages(name, pagination, endpoint string, query url.Values, achievements bool) ([]json.RawMessage, bool) {
 	var rows []json.RawMessage
-	seen := map[string]bool{}
+	seen, identities := map[string]bool{}, map[string]bool{}
+	issue := ""
+	var total *int
+	finish := func(reason string) ([]json.RawMessage, bool) {
+		status := "PASS"
+		if reason != "pagination complete" {
+			status = "PARTIAL"
+		}
+		p.report.record(name, 200, status, reason)
+		if pagination != "" {
+			p.report.record(pagination, 200, status, reason)
+		}
+		return rows, status == "PASS"
+	}
 	for n := 1; n <= 3; n++ {
 		var data page
 		if !p.get(name, endpoint+"?"+query.Encode(), "2", &data) {
+			if result := p.report[name]; pagination != "" && result.Status != "NOT TESTED" {
+				p.report[pagination] = result
+			}
 			return rows, false
 		}
 		entries := data.Titles
@@ -60,39 +78,69 @@ func (p *probes) pages(name, pagination, endpoint string, query url.Values, achi
 			entries = data.Achievements
 		}
 		if entries == nil {
-			p.report.record(name, 200, "ERROR", "list missing")
-			return rows, false
+			return finish("inconsistent page")
 		}
-		rows = append(rows, entries...)
-		next := data.PagingInfo.ContinuationToken
-		if next == "" {
-			incomplete := data.PagingInfo.TotalRecords != nil && *data.PagingInfo.TotalRecords != len(rows)
-			if name == "history" && len(entries) >= 25 && data.PagingInfo.TotalRecords == nil {
-				incomplete = true
+		for _, raw := range entries {
+			var key struct {
+				TitleID             json.Number
+				ID, ServiceConfigID string
 			}
-			if incomplete {
-				p.report.record(name, 200, "PARTIAL", "coverage unknown")
-			} else {
-				p.report.record(name, 200, "PASS", "valid list returned")
+			if json.Unmarshal(raw, &key) != nil {
+				issue = "inconsistent page"
+				continue
 			}
-			if pagination != "" {
-				switch {
-				case incomplete:
-					p.report.record(pagination, 200, "PARTIAL", "coverage unknown")
-				case n > 1:
-					p.report.record(pagination, 200, "PASS", "followed continuation")
-				default:
-					p.report.record(pagination, 200, "NOT TESTED", "no continuation offered")
+			id := key.TitleID.String()
+			if achievements {
+				if key.ID == "" || !clientIDPattern.MatchString(key.ServiceConfigID) {
+					issue = "inconsistent page"
+					continue
 				}
+				id = strings.ToLower(key.ServiceConfigID) + "/" + key.ID
+			} else if !numericClaim.MatchString(id) {
+				issue = "inconsistent page"
+				continue
 			}
-			return rows, !incomplete
+			if identities[id] {
+				issue = "duplicate rows"
+				continue
+			}
+			identities[id] = true
+			rows = append(rows, raw)
 		}
-		if seen[next] || len(next) > 4096 || n == 3 {
-			p.report.record(name, 200, "PARTIAL", "continuation limit or repeated cursor")
-			if pagination != "" {
-				p.report.record(pagination, 200, "PARTIAL", "continuation incomplete")
+		if data.PagingInfo == nil {
+			if issue != "" {
+				return finish(issue)
 			}
-			return rows, false
+			return finish("coverage unknown without paging metadata")
+		}
+		if t := data.PagingInfo.TotalRecords; t != nil {
+			if *t < len(rows) || (total != nil && *t != *total) {
+				issue = "inconsistent page"
+			}
+			total = t
+		}
+		var next string
+		token := data.PagingInfo.ContinuationToken
+		if len(token) != 0 && (json.Unmarshal(token, &next) != nil || len(next) > 4096 || strings.IndexFunc(next, func(r rune) bool { return r < 32 || r == 127 }) >= 0 || (next != "" && strings.TrimSpace(next) == "")) {
+			return finish("invalid cursor")
+		}
+		if next == "" {
+			if total != nil && *total != len(rows) {
+				return finish("inconsistent page")
+			}
+			if name == "history" && len(entries) >= 25 && total == nil {
+				return finish("coverage unknown at history request limit")
+			}
+			if issue != "" {
+				return finish(issue)
+			}
+			return finish("pagination complete")
+		}
+		if seen[next] {
+			return finish("repeated cursor")
+		}
+		if n == 3 {
+			return finish("qualification page limit")
 		}
 		seen[next] = true
 		query.Set("continuationToken", next)
@@ -112,10 +160,24 @@ type title struct {
 func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth string) {
 	p := probes{ctx: ctx, client: client, report: r, auth: auth}
 	user := "/users/xuid(" + xuid + ")/"
-	history, _ := p.pages("history", "history_pagination", "https://titlehub.xboxlive.com"+user+"titles/titlehistory/decoration/detail,scid", url.Values{"maxItems": {"25"}}, false)
+	history, _ := p.pages("history", "history_pagination", "https://titlehub.xboxlive.com"+user+"titles/titlehistory/decoration/achievement,image,scid", url.Values{"maxItems": {"25"}}, false)
 	counts := map[string]int{"rows": len(history)}
 	var candidates []title
-	var product string
+	products := map[string]string{}
+	var productOrder []string
+	observeProduct := func(id, product string) {
+		if !productID.MatchString(product) {
+			return
+		}
+		product = strings.ToUpper(product)
+		previous, exists := products[id]
+		if !exists {
+			products[id] = product
+			productOrder = append(productOrder, id)
+		} else if previous != product {
+			products[id] = ""
+		}
+	}
 	for _, row := range history {
 		var t title
 		if json.Unmarshal(row, &t) != nil || !numericClaim.MatchString(t.TitleID) {
@@ -129,11 +191,11 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 		counts["games"]++
 		for _, device := range t.Devices {
 			switch device {
-			case "XboxOne", "XboxSeries", "Xbox360", "Win32", "WindowsOneCore":
+			case "XboxOne", "XboxSeries", "XboxSeriesX", "XboxSeriesS", "Scarlett", "Xbox360", "Win32", "WindowsOneCore":
 				counts["device_"+device]++
 			}
 		}
-		if len(t.Devices) > 0 {
+		if hasXboxPlatform(t.Devices) {
 			counts["with_devices"]++
 		}
 		if clientIDPattern.MatchString(t.ServiceConfigID) {
@@ -149,12 +211,12 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 			}
 		}
 		if productID.MatchString(t.ProductID) {
-			product = t.ProductID
+			observeProduct(t.TitleID, t.ProductID)
 			counts["with_product_id"]++
 		}
 	}
 	result := r["history"]
-	if result.HTTP == 200 {
+	if result.HTTP == 200 || len(history) > 0 {
 		result.Counts = counts
 		for feature, key := range map[string]string{"title_ids": "title_ids", "product_ids": "with_product_id", "scids": "with_scid", "platforms": "with_devices"} {
 			recordPresence(r, feature, counts[key], len(history))
@@ -164,16 +226,34 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 	base := "https://achievements.xboxlive.com" + user
 	titles, _ := p.pages("achievement_titles", "", base+"history/titles", url.Values{}, false)
 	result = r["achievement_titles"]
-	if result.HTTP == 200 {
+	if result.HTTP == 200 || len(titles) > 0 {
 		result.Counts = map[string]int{"rows": len(titles)}
 	}
 	r["achievement_titles"] = result
+	selected := map[string]bool{}
 	var titleID string
 	for _, row := range titles {
-		var t struct{ TitleID json.Number }
+		var t struct {
+			TitleID                              json.Number
+			ServiceConfigID, Platform, ProductID string
+		}
 		if json.Unmarshal(row, &t) == nil && numericClaim.MatchString(t.TitleID.String()) {
-			titleID = t.TitleID.String()
-			break
+			if titleID == "" {
+				titleID = t.TitleID.String()
+			}
+			if clientIDPattern.MatchString(t.ServiceConfigID) {
+				candidates = append(candidates, title{TitleID: t.TitleID.String(), ServiceConfigID: t.ServiceConfigID})
+			}
+			observeProduct(t.TitleID.String(), t.ProductID)
+			if r["title_ids"].Status != "PASS" {
+				r.record("title_ids", 200, "PASS", "explicit achievement title ID observed")
+			}
+			if xboxPlatform(t.Platform) {
+				r["achievement_titles"].Counts["device_"+t.Platform]++
+				if r["platforms"].Status != "PASS" {
+					r.record("platforms", 200, "PASS", "explicit Xbox platform observed")
+				}
+			}
 		}
 	}
 	if len(titles) > 0 && titleID == "" && result.HTTP == 200 {
@@ -183,26 +263,48 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 		titleID = candidates[0].TitleID
 	}
 	if titleID != "" {
-		rows, complete := p.pages("achievements", "achievement_pagination", base+"achievements", url.Values{"titleId": {titleID}, "maxItems": {"25"}}, true)
+		selected[titleID] = true
+		rows, complete := p.pages("achievements", "achievement_pagination", base+"achievements", url.Values{"titleId": {titleID}, "maxItems": {"100"}}, true)
 		if len(rows) > 0 {
 			summarizeAchievements(r, rows, titleID, complete)
 		}
 	}
-	seen := map[string]bool{}
+	// Only probe unambiguous title/SCID pairs explicitly supplied by a service.
+	scids, owners := map[string]string{}, map[string]string{}
 	for _, t := range candidates {
-		if seen[t.ServiceConfigID] {
+		scid := strings.ToLower(t.ServiceConfigID)
+		if prior, ok := scids[t.TitleID]; !ok || prior == scid {
+			scids[t.TitleID] = scid
+		} else {
+			scids[t.TitleID] = ""
+		}
+		if prior, ok := owners[scid]; !ok || prior == t.TitleID {
+			owners[scid] = t.TitleID
+		} else {
+			owners[scid] = ""
+		}
+	}
+	sampled := 0
+	for _, t := range candidates {
+		scid := strings.ToLower(t.ServiceConfigID)
+		if scids[t.TitleID] != scid || owners[scid] != t.TitleID || (len(selected) == 2 && !selected[t.TitleID]) {
 			continue
 		}
-		seen[t.ServiceConfigID] = true
-		p.minutes("statistics_"+strconv.Itoa(len(seen)), xuid, t.ServiceConfigID)
-		if len(seen) == 2 {
+		selected[t.TitleID] = true
+		delete(scids, t.TitleID)
+		sampled++
+		r.record("scids", 200, "PASS", "explicit title and SCID pair observed")
+		p.minutes("statistics_"+strconv.Itoa(sampled), xuid, scid)
+		if sampled == 2 || p.stopped {
 			break
 		}
 	}
-	if product != "" {
-		if _, ok := StoreURL(product); ok {
-			r.record("store_link", 0, "PASS", "valid Product ID resolved locally")
+	for _, id := range productOrder {
+		product := products[id]
+		if product == "" || (len(selected) == 2 && !selected[id]) {
+			continue
 		}
+		r.record("product_ids", 200, "PASS", "explicit Product ID observed")
 		var catalog struct{ Products []struct{ ProductID string } }
 		endpoint := "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=" + product + "&market=FR&languages=fr-FR"
 		if p.get("store_fr", endpoint, "", &catalog) {
@@ -212,14 +314,48 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 			}
 			for _, item := range catalog.Products {
 				if strings.EqualFold(product, item.ProductID) {
-					if _, ok := StoreURL(product); ok {
-						status, detail = "PASS", "FR catalogue match and Store link"
-					}
+					status, detail = "PASS", "explicit FR catalogue product match"
 				}
 			}
 			r.record("store_fr", 200, status, detail)
 		}
+		if !p.stopped && p.ctx.Err() == nil {
+			// A public HEAD checks the localized link independently of the catalogue.
+			req, _ := http.NewRequestWithContext(p.ctx, http.MethodHead, "https://www.xbox.com/fr-FR/games/store/-/"+product, nil)
+			resp, code, err := send(p.client, req)
+			if err != nil {
+				p.report.failure("store_link", code, err)
+			} else {
+				resp.Body.Close()
+				switch code {
+				case 200:
+					r.record("store_link", code, "PASS", "French Store link reachable")
+				case 405:
+					r.record("store_link", code, "PARTIAL", "Store link HEAD unsupported")
+				default:
+					r.failure("store_link", code, nil)
+				}
+			}
+		}
+		break
 	}
+}
+
+func xboxPlatform(device string) bool {
+	switch device {
+	case "XboxOne", "XboxSeries", "XboxSeriesX", "XboxSeriesS", "Scarlett":
+		return true
+	}
+	return false
+}
+
+func hasXboxPlatform(devices []string) bool {
+	for _, d := range devices {
+		if xboxPlatform(d) {
+			return true
+		}
+	}
+	return false
 }
 
 func summarizeAchievements(r Report, rows []json.RawMessage, titleID string, complete bool) {

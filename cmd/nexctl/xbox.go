@@ -18,8 +18,8 @@ func newXboxAccessCheck() *cobra.Command {
 			if diagnose {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(xboxnetwork.DiagnoseNetwork(cmd.Context()))
 			}
-			show := func(code string) error {
-				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Open https://microsoft.com/devicelogin and enter %s to authorize this access check.\n", code)
+			show := func(uri, code string) error {
+				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Open %s and enter %s to authorize this access check.\n", uri, code)
 				return err
 			}
 			if full {

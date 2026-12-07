@@ -56,7 +56,7 @@ func (r Report) failure(name string, code int, err error) {
 	r.record(name, code, status, detail)
 }
 
-func Qualify(ctx context.Context, id string, show func(string) error) (Report, error) {
+func Qualify(ctx context.Context, id string, show func(string, string) error) (Report, error) {
 	r := newReport()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()

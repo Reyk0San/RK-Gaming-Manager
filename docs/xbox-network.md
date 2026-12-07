@@ -4,7 +4,7 @@
 
 The native Go access check exercises Microsoft device authorization, Xbox user-token exchange, retail XSTS and a read of the consenting user's profile. It verifies the returned profile XUID against the Xbox claim. The default mode runs locally and requests sign-in only. Full qualification additionally requests offline access and attempts one refresh. Credentials expire in memory. The command creates no connection or collection records. Store Link Refresh can independently build a Microsoft Store link from an explicit modern Product ID in an external game's source metadata.
 
-Cross-title access with an RK-controlled registration is pending. Library imports, automatic token rotation, River account sync, achievement snapshots, Gamerscore, playtime and Xbox frontend controls are pending implementation. Existing ownership models and progress overrides receive no Xbox writes in this revision. See the [API audit](xbox-network-api-audit.md).
+On Sanctuary the owner verified device authorization, refresh rotation, retail XSTS, profile identity and sampled modern achievements with the RK registration. TitleHub history, playtime and retail Store coverage still require a live B.2 run. Library imports, automatic token rotation, River account sync, achievement snapshots, Gamerscore, playtime and Xbox frontend controls are pending implementation. Existing ownership models and progress overrides receive no Xbox writes in this revision. See the [API audit](xbox-network-api-audit.md).
 
 ## Qualify an application registration
 
@@ -17,6 +17,20 @@ RK_XBOX_CLIENT_ID='<your-public-application-id>' nexctl xbox-access-check
 ```
 
 The command uses fixed HTTPS origins, the system trust store, bounded responses, timeouts and a redirect-denying HTTP client. It never writes tokens to the database, URLs or River. The displayed user code is short lived and should stay out of shared terminal captures.
+
+## Sanctuary qualification evidence and B.2 changes
+
+Sanctuary built B.1 in 10.5 seconds and passed all seven anonymous network checks on the direct route. The owner completed device consent at the returned Microsoft link. OAuth, refresh, Xbox user token, retail XSTS and profile identity passed. A replacement refresh token, gamertag, HTTPS avatar and global Gamerscore were observed.
+
+The achievement-title list returned 44 rows. The detail sample contained 75 achievements, 15 unlocked and 60 locked, 15 unlock dates, 75 secret flags and 75 Gamerscore rewards. The observed rewards accounted for 220 earned points out of 1,200 possible points **in the sample**. Paging stopped early. Rarity was absent. The history probe returned HTTP 400. Playtime, platforms, product IDs and the French Store were untested in that run. Ownership and Game Pass entitlements require separate publisher access.
+
+The CLI now displays the validated `verification_uri` paired with the current user code on stderr. It accepts the exact HTTPS paths `/link` and `/devicelogin` on microsoft.com and www.microsoft.com. A missing or unrecognized URI stops the flow before displaying the code. Microsoft returned `https://www.microsoft.com/link` on Sanctuary. Use the address printed for the current challenge.
+
+The original history request sent GET to TitleHub with the verified decimal XUID, contract 2, XBL3.0 authorization, maxItems=25 and the decorations detail,scid. The public OpenXbox history provider defaults to achievement,image,scid. B.2 uses that set, requests JSON and supplies Accept-Language. It sends no title filter or initial cursor. The public client also identifies itself as XboxApp/UWA. RK uses its own registration and does not send those first-party identity headers. No authoritative retail contract or provider error code from the original 400 establishes which input caused it. A structured invalid-parameter or contract-version rejection gets its own diagnostic. An unrecognized 400 remains `bad_request_unspecified`. A 401/403 is recorded as denied. The retail service can still decline RK. [Public request implementation](https://github.com/OpenXbox/xbox-webapi-python/blob/672f34f256f18640d387147867950234fc2e140f/xbox/webapi/api/provider/titlehub/__init__.py)
+
+B.2 requests up to 100 achievements per page and follows at most three pages per list. The report distinguishes completion, the qualification cap, repeated or malformed cursors, duplicate identities, inconsistent totals, missing paging metadata and HTTP 429. Duplicate rows count once. Missing paging metadata leaves coverage partial, including for a short TitleHub sample. HTTP 429 stops further service requests.
+
+After a nonblocking history failure, the qualifier can use an explicit Title ID and serviceConfigId from the same achievement-title row for MinutesPlayed. It rejects ambiguous title/SCID pairs and probes at most two distinct titles across achievement details, statistics and Store checks. An explicit matching zero, a missing statistic and an invalid value have distinct outcomes. Known Xbox One and Series labels describe reported platforms. Optional rarity requires a valid percentage. A directly observed modern Product ID permits an anonymous French catalogue lookup and a separate HEAD on the localized Store link. The catalogue response must match the requested ID. A successful HEAD indicates reachability only. Missing IDs leave dependent probes untested. [Public response models](https://github.com/OpenXbox/xbox-webapi-python/blob/672f34f256f18640d387147867950234fc2e140f/xbox/webapi/api/provider/achievements/models.py)
 
 ## Dockge qualification and rollback
 
@@ -52,10 +66,10 @@ From the checked-out PR branch on a Docker build host, build for the architectur
 git switch feature/xbox-network-integration
 git pull --ff-only origin feature/xbox-network-integration
 sudo docker build -f deploy/docker/Dockerfile.xbox-access-check \
-  --target qualifier -t rk-xbox-check:phase-b1 .
+  --target qualifier -t rk-xbox-check:phase-b2 .
 umask 077
 sudo docker run --rm --read-only --log-driver none --cap-drop ALL \
-  --security-opt no-new-privileges rk-xbox-check:phase-b1 \
+  --security-opt no-new-privileges rk-xbox-check:phase-b2 \
   --diagnose-network > xbox-network.json
 ```
 
@@ -70,7 +84,7 @@ read -r RK_XBOX_CLIENT_ID
 sudo docker run --rm --read-only --log-driver none --cap-drop ALL \
   --security-opt no-new-privileges \
   --env "RK_XBOX_CLIENT_ID=$RK_XBOX_CLIENT_ID" \
-  rk-xbox-check:phase-b1 --full > xbox-report.json
+  rk-xbox-check:phase-b2 --full > xbox-report.json
 ```
 
 On an accepted device challenge, the CLI displays the Microsoft device login address and a short-lived user code in the private terminal. Complete consent and wait for the JSON report. After a transport failure the OAuth entry contains a local diagnostic and dependent services remain NOT TESTED. Share only the two JSON files. Keep stderr and terminal captures private and omit Docker's TTY flag. The command mounts no volumes and exposes no port.
@@ -82,7 +96,7 @@ xb_stage=$(mktemp -d)
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$xb_stage/nexctl" ./cmd/nexctl
 cp /etc/ssl/certs/ca-certificates.crt "$xb_stage/ca-certificates.crt"
 docker build -f deploy/docker/Dockerfile.xbox-access-check --target qualifier-prebuilt \
-  --build-context "binaries=$xb_stage" -t rk-xbox-check:phase-b1 .
+  --build-context "binaries=$xb_stage" -t rk-xbox-check:phase-b2 .
 rm "$xb_stage/nexctl" "$xb_stage/ca-certificates.crt"
 rmdir "$xb_stage"
 ```
@@ -91,7 +105,7 @@ rmdir "$xb_stage"
 
 Each key represents a probe. PASS indicates a validated response or observed field. PARTIAL indicates incomplete coverage or mixed availability. DENIED records a refused grant or service request. UNAVAILABLE indicates a missing capability or data. NOT TESTED means a prerequisite, applicable row or second page was absent. ERROR covers transport or payload failures. RATE LIMITED records HTTP 429 and stops further probes. A service-specific 403 allows independent service checks after identity has been confirmed. A failed authentication chain stops all dependent reads.
 
-The full check has a ten-minute deadline, HTTP timeouts of 20 seconds, at most 120 device polls, three pages per list, one sampled achievement title, two distinct statistics SCIDs and one French catalogue query. Repeated continuation tokens or unresolved coverage yield PARTIAL. The sampled score counts sum observed Gamerscore rewards. Use the parent list status when interpreting totals. Zero minutes and an absent statistic have separate results. An absent French catalogue product can indicate a delisting or a market mismatch. It cannot prove a worldwide withdrawal. Secret descriptions, title IDs, XUIDs, gamertags, dates, avatar URLs, continuation tokens and raw provider errors are excluded from the report. The commerce probes are explicitly unavailable without publisher access.
+The full check has a ten-minute deadline, HTTP timeouts of 20 seconds, at most 120 device polls, three pages per list, one sampled achievement title, two distinct statistics SCIDs and one French catalogue query and one anonymous HEAD of the French Xbox Store link. Repeated continuation tokens or unresolved coverage yield PARTIAL. The sampled score counts sum observed Gamerscore rewards. Use the parent list status when interpreting totals. Zero minutes and an absent statistic have separate results. An absent French catalogue product can indicate a delisting or a market mismatch. It cannot prove a worldwide withdrawal. Secret descriptions, title IDs, XUIDs, gamertags, dates, avatar URLs, continuation tokens and raw provider errors are excluded from the report. The commerce probes are explicitly unavailable without publisher access.
 
 Illustrative excerpt with synthetic outcomes:
 

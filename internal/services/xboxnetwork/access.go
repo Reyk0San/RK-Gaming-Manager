@@ -23,7 +23,7 @@ var numericClaim = regexp.MustCompile("^[0-9]{1,20}$")
 
 // CheckProfileAccess verifies the configured client's delegated retail profile
 // access. The caller displays the short-lived user code in the local terminal.
-func CheckProfileAccess(ctx context.Context, clientID string, showCode func(string) error) error {
+func CheckProfileAccess(ctx context.Context, clientID string, showCode func(string, string) error) error {
 	return checkProfileAccess(ctx, secureClient(), clientID, showCode)
 }
 
@@ -60,6 +60,23 @@ func request(ctx context.Context, client *http.Client, method, endpoint, content
 				}
 			}
 		}
+		if req.URL.Host == "titlehub.xboxlive.com" {
+			switch resp.StatusCode {
+			case 400:
+				var rejection struct{ Code string }
+				data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+				_ = json.Unmarshal(data, &rejection)
+				switch strings.ToLower(rejection.Code) {
+				case "invalidargument", "invalidparameter":
+					return code, diagnostic("invalid_parameters")
+				case "unsupportedcontractversion", "invalidcontractversion":
+					return code, diagnostic("contract_version_rejected")
+				}
+				return code, diagnostic("bad_request_unspecified")
+			case 401, 403:
+				return code, diagnostic("access_denied")
+			}
+		}
 		return resp.StatusCode, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
@@ -72,17 +89,28 @@ func request(ctx context.Context, client *http.Client, method, endpoint, content
 	return resp.StatusCode, nil
 }
 
-func checkProfileAccess(ctx context.Context, client *http.Client, clientID string, showCode func(string) error) error {
+// Only exact device-flow destinations may accompany a user code in the terminal.
+func validVerificationURI(uri string) bool {
+	switch uri {
+	case "https://www.microsoft.com/link", "https://microsoft.com/link",
+		"https://microsoft.com/devicelogin", "https://www.microsoft.com/devicelogin":
+		return true
+	}
+	return false
+}
+
+func checkProfileAccess(ctx context.Context, client *http.Client, clientID string, showCode func(string, string) error) error {
 	return runAccess(ctx, client, clientID, showCode, nil)
 }
 
-func runAccess(ctx context.Context, client *http.Client, clientID string, showCode func(string) error, report Report) error {
+func runAccess(ctx context.Context, client *http.Client, clientID string, showCode func(string, string) error, report Report) error {
 	if !clientIDPattern.MatchString(clientID) {
 		report.record("oauth", 0, "ERROR", "invalid client configuration")
 		return errors.New("set the client ID of your own Microsoft public client application")
 	}
 	var grant struct {
 		Code     string `json:"device_code"`
+		URI      string `json:"verification_uri"`
 		UserCode string `json:"user_code"`
 		Expires  int    `json:"expires_in"`
 		Interval int    `json:"interval"`
@@ -95,11 +123,11 @@ func runAccess(ctx context.Context, client *http.Client, clientID string, showCo
 		report.failure("oauth", code, err)
 		return fmt.Errorf("device authorization: %w", err)
 	}
-	if grant.Code == "" || !userCodePattern.MatchString(grant.UserCode) || grant.Expires <= 0 || grant.Expires > 3600 || grant.Interval < 0 || grant.Interval > grant.Expires {
+	if !validVerificationURI(grant.URI) || grant.Code == "" || !userCodePattern.MatchString(grant.UserCode) || grant.Expires <= 0 || grant.Expires > 3600 || grant.Interval < 0 || grant.Interval > grant.Expires {
 		report.record("oauth", 200, "ERROR", "invalid device challenge")
 		return errors.New("invalid device challenge")
 	}
-	if err := showCode(grant.UserCode); err != nil {
+	if err := showCode(grant.URI, grant.UserCode); err != nil {
 		return err
 	}
 	interval := grant.Interval
