@@ -36,7 +36,7 @@ func TestPlayStationObservationsThroughWorkers(t *testing.T) {
 	}
 	const ps4, ps5 = "playstation-4", "playstation-5"
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	baseSet := []playstationprogress.Set{{ID: "NPWR00001_00", Name: "PS4 set", Trophies: []playstationprogress.Trophy{{ID: 0, Category: "platinum", Earned: true}}}}
+	baseSet := []playstationprogress.Set{{ID: "NPWR00001_00", Name: "PS4 set", Trophies: []playstationprogress.Trophy{{ID: 0, Category: "platinum", Earned: true, EarnedAt: &at}}}}
 	writer := tasks.UserGameWorker{DB: testDB}
 	run := func(seconds *int64, sets []playstationprogress.Set, at time.Time) {
 		t.Helper()
@@ -114,6 +114,16 @@ func TestPlayStationObservationsThroughWorkers(t *testing.T) {
 	if snapshot := load(); *snapshot.PlaytimeSeconds != more || !snapshot.TrophiesAt.Equal(at) || len(snapshot.Sets) != 1 {
 		t.Fatal("missing values overwrote observations")
 	}
+	// A partial read can publish a complete sibling set without replacing
+	// the earlier earned state or that set's observation date.
+	siblingAt := at.Add(3 * time.Hour)
+	run(nil, []playstationprogress.Set{{ID: "NPWR00003_00", Name: "Valid sibling"}}, siblingAt)
+	snapshot := load()
+	if len(snapshot.Sets) != 2 || len(snapshot.Sets[0].Trophies) != 1 ||
+		!snapshot.Sets[0].Trophies[0].Earned || snapshot.Sets[0].Trophies[0].EarnedAt == nil ||
+		!snapshot.Sets[0].Trophies[0].EarnedAt.Equal(at) || snapshot.Sets[0].ObservedAt == nil || !snapshot.Sets[0].ObservedAt.Equal(at) {
+		t.Fatal("partial trophy update changed the prior earned observation")
+	}
 	var effective float64
 	if err := testDB.NewRaw(`SELECT hours_played FROM user_game_platforms WHERE id=?`, platform).Scan(ctx, &effective); err != nil || effective != 0 {
 		t.Fatalf("manual zero lost: %v (%v)", effective, err)
@@ -157,7 +167,7 @@ func TestPlayStationObservationsThroughWorkers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if snapshot := load(); *snapshot.PlaytimeSeconds != 14400 || !snapshot.TrophiesAt.Equal(at) {
+	if snapshot := load(); *snapshot.PlaytimeSeconds != 14400 || !snapshot.TrophiesAt.Equal(siblingAt) {
 		t.Fatal("parallel durations replaced newer or unrelated observations")
 	}
 
@@ -280,5 +290,44 @@ func TestPlayStationPartialSyncCountsSkippedOnce(t *testing.T) {
 	var changes int
 	if err := testDB.NewRaw(`SELECT count(*) FROM changes WHERE job_id=? AND change_type='skipped'`, jobID).Scan(ctx, &changes); err != nil || changes != 1 {
 		t.Fatalf("expected one skip change, got %d: %v", changes, err)
+	}
+}
+
+func TestPlayStationStoreLinksFollowTypedSyncOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		outcome   error
+		wantQueue int
+	}{
+		{"complete", nil, 1},
+		{"partial-trophies", &playstationstore.SyncIssues{Trophies: true}, 1},
+		{"partial-playtime", &playstationstore.SyncIssues{Playtime: true}, 1},
+		{"rate-limited", &playstationstore.SyncIssues{Trophies: true, RateLimited: true}, 0},
+		{"auth-failure", tasks.ErrCredentials, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateAllTables(t)
+			ctx := context.Background()
+			userID, jobID := uuid.NewString(), uuid.NewString()
+			insertTestUser(t, testDB, userID)
+			if _, err := testDB.NewRaw(`INSERT INTO user_sync_configs(id,user_id,storefront,frequency,storefront_credentials)
+				VALUES (?,?,'playstation-store','daily','encrypted')`, uuid.NewString(), userID).Exec(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := testDB.NewRaw(`INSERT INTO jobs(id,user_id,job_type,source,status,priority,total_items)
+				VALUES (?,?,'sync','playstation-store','pending','low',0)`, jobID, userID).Exec(ctx); err != nil {
+				t.Fatal(err)
+			}
+			adapter := psnConnectionChangeAdapter(func(func([]tasks.ExternalGameEntry) error) error { return tc.outcome })
+			worker := tasks.DispatchSyncWorker{DB: testDB, Adapter: adapterFactory(adapter), RiverClient: newTestRiverClient(t)}
+			if err := worker.Work(ctx, &river.Job[tasks.DispatchSyncArgs]{Args: tasks.DispatchSyncArgs{JobID: jobID, UserID: userID, Storefront: "playstation-store"}}); err != nil {
+				t.Fatal(err)
+			}
+			var queued int
+			if err := testDB.NewRaw(`SELECT count(*) FROM river_job WHERE kind = ? AND args->>'user_id' = ? AND args->>'storefront' = 'playstation-store'`,
+				(tasks.StoreLinkRefreshDispatchArgs{}).Kind(), userID).Scan(ctx, &queued); err != nil || queued != tc.wantQueue {
+				t.Fatalf("got %d queued link refreshes, want %d (%v)", queued, tc.wantQueue, err)
+			}
+		})
 	}
 }

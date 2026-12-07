@@ -401,6 +401,12 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 		slog.ErrorContext(ctx, "dispatch_sync: mark dispatch_complete failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
 		return nil
 	}
+	// PSN links need only the imported titles and the current connection.
+	// Schedule while the typed outcome is available, even if matching is
+	// still in progress. A provider cooldown suppresses this follow-up.
+	if p.Storefront == "playstation-store" && (issues == nil || !issues.RateLimited) {
+		enqueueSyncStoreLinks(ctx, w.RiverClient, p.UserID, p.Storefront)
+	}
 	SyncCheckJobCompletion(ctx, w.DB, w.RiverClient, p.JobID)
 
 	return nil
@@ -1114,14 +1120,20 @@ func SyncCheckJobCompletion(ctx context.Context, db *bun.DB, riverClient *river.
 		}
 	}
 
-	// Kick off scoped, incremental store-link enrichment for this storefront.
-	// Best-effort: a missing River client (e.g. in tests) simply skips it.
-	if riverClient != nil && userID != "" && storefront != "" && issueMessage == "" {
-		if _, err := riverClient.Insert(ctx, StoreLinkRefreshDispatchArgs{
-			UserID: userID, Storefront: storefront, Force: false,
-		}, nil); err != nil {
-			slog.WarnContext(ctx, "sync: enqueue store_link_refresh", logging.KeyErr, err)
-		}
+	// PSN schedules link enrichment at dispatch, before matching or review.
+	if storefront != "playstation-store" {
+		enqueueSyncStoreLinks(ctx, riverClient, userID, storefront)
+	}
+}
+
+func enqueueSyncStoreLinks(ctx context.Context, riverClient *river.Client[pgx.Tx], userID, storefront string) {
+	if riverClient == nil || userID == "" || storefront == "" {
+		return
+	}
+	if _, err := riverClient.Insert(ctx, StoreLinkRefreshDispatchArgs{
+		UserID: userID, Storefront: storefront, Force: false,
+	}, nil); err != nil {
+		slog.WarnContext(ctx, "sync: enqueue store_link_refresh", logging.KeyErr, err)
 	}
 }
 

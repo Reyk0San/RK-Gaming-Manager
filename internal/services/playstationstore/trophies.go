@@ -141,6 +141,9 @@ func (c *Client) requestTrophySets(ctx context.Context, tokens *session, ids []s
 		}
 		result[title.ID] = title.Sets
 	}
+	if len(result) != len(requested) {
+		return result, errors.New("PSN title discovery omitted requested titles")
+	}
 	return result, nil
 }
 
@@ -180,7 +183,9 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 	}
 	byID := make(map[int]psnTrophyEarning, len(earnings))
 	for _, item := range earnings {
-		if item.ID == nil || byID[*item.ID].ID != nil || (item.Date != "" && (item.Earned == nil || !*item.Earned)) {
+		// Sony's payload does not establish an earned state when the field is
+		// absent. Reject the set so a partial response cannot relock trophies.
+		if item.ID == nil || byID[*item.ID].ID != nil || item.Earned == nil || (item.Date != "" && !*item.Earned) {
 			return playstationprogress.Set{}, errors.New("incomplete PSN trophy earning")
 		}
 		byID[*item.ID] = item
@@ -215,7 +220,7 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 			return playstationprogress.Set{}, errors.New("PSN trophy group missing")
 		}
 		trophy := playstationprogress.Trophy{ID: *def.ID, Group: def.Group, Category: def.Category,
-			Hidden: def.Hidden || earning.Hidden, Earned: earning.Earned != nil && *earning.Earned}
+			Hidden: def.Hidden || earning.Hidden, Earned: *earning.Earned}
 		if !trophy.Hidden || trophy.Earned {
 			trophy.Name, trophy.Description, trophy.Icon = def.Name, def.Detail, def.Icon
 			trophy.Rarity = earning.Rarity

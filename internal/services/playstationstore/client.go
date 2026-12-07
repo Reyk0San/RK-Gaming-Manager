@@ -385,7 +385,9 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 			return err
 		}
 	}
-	c.offerConceptSession(tokens)
+	if !issues.RateLimited {
+		c.offerConceptSession(tokens)
+	}
 	if issues.Playtime || issues.Trophies {
 		return &issues
 	}

@@ -83,6 +83,7 @@ func TestPSNSessionRefreshAndInteractiveSignIn(t *testing.T) {
 func TestPSNTrophiesExactVersionsAndHiddenFields(t *testing.T) {
 	ctx := context.Background()
 	calls := map[string]int{}
+	var omitEarned atomic.Bool
 	discovery, err := os.ReadFile("testdata/trophy-title-discovery.json")
 	if err != nil {
 		t.Fatal(err)
@@ -106,12 +107,16 @@ func TestPSNTrophiesExactVersionsAndHiddenFields(t *testing.T) {
 			}
 			_, _ = w.Write(discovery)
 		case strings.Contains(path, "/users/me/"):
-			fmt.Fprint(w, `{"trophySetVersion":"1","totalItemCount":4,"trophies":[
+			earnings := `{"trophySetVersion":"1","totalItemCount":4,"trophies":[
 				{"trophyId":0,"earned":true,"earnedDateTime":"2026-10-01T10:00:00Z","trophyRare":0,"trophyEarnedRate":"12.5"},
-				{"trophyId":1,"trophyHidden":true,"trophyEarnedRate":"10.0"},
+				{"trophyId":1,"earned":false,"trophyHidden":true,"trophyEarnedRate":"10.0"},
 				{"trophyId":2,"earned":true},
                 {"trophyId":3,"earned":false}
-			]}`)
+			]}`
+			if omitEarned.Load() && strings.Contains(path, "NPWR00001") {
+				earnings = strings.Replace(earnings, `"earned":true,"earnedDateTime":"2026-10-01T10:00:00Z",`, "", 1)
+			}
+			fmt.Fprint(w, earnings)
 		case strings.HasSuffix(path, "/all/trophies"):
 			fmt.Fprint(w, `{"trophySetVersion":"1","totalItemCount":4,"trophies":[
 				{"trophyId":0,"trophyGroupId":"default","trophyType":"bronze","trophyName":"First"},
@@ -174,6 +179,25 @@ func TestPSNTrophiesExactVersionsAndHiddenFields(t *testing.T) {
 			!trophies[2].Earned || trophies[2].EarnedAt != nil {
 			t.Fatal("incorrect trophy normalization")
 		}
+	}
+
+	// Follow a successful observation with a payload omitting a previously
+	// earned trophy's status and date. The incoming set must never be published.
+	omitEarned.Store(true)
+	previous := entries["CUSA00000_00"].Progress.Sets[0]
+	err = client.GetLibrary(ctx, "synthetic", 10, func(batch []ExternalGameEntry) error {
+		for _, entry := range batch {
+			entries[entry.ExternalID] = entry
+		}
+		return nil
+	})
+	var issues *SyncIssues
+	if !errors.As(err, &issues) || !issues.Trophies {
+		t.Fatalf("omitted earned state did not produce a partial result: %v", err)
+	}
+	sets := entries["CUSA00000_00"].Progress.Sets
+	if len(sets) != 1 || sets[0].ID != "NPWR00003_00" || !previous.Trophies[0].Earned {
+		t.Fatalf("invalid set should be withheld while the valid sibling is published: %+v", sets)
 	}
 }
 
@@ -344,10 +368,13 @@ func TestPSNPartialLibraryReportsEnrichmentIssues(t *testing.T) {
 		name                                      string
 		playtimeStatus, trophyStatus              int
 		wantPlaytime, wantTrophies, wantRateLimit bool
+		discovery                                 string
 	}{
-		{"playtime", 503, 200, true, false, false},
-		{"trophy", 200, 503, false, true, false},
-		{"rate-limited", 200, 429, false, true, true},
+		{"playtime", 503, 200, true, false, false, ""},
+		{"trophy", 200, 503, false, true, false, ""},
+		{"rate-limited", 200, 429, false, true, true, ""},
+		{"omitted-title", 200, 200, false, true, false, `{"titles":[]}`},
+		{"explicit-empty-set", 200, 200, false, false, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -360,7 +387,11 @@ func TestPSNPartialLibraryReportsEnrichmentIssues(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/titles/trophyTitles"):
 					w.Header().Set("Retry-After", "120")
 					w.WriteHeader(tc.trophyStatus)
-					fmt.Fprint(w, `{"titles":[{"npTitleId":"PPSA00000_00","trophyTitles":[]}]}`)
+					if tc.discovery != "" {
+						fmt.Fprint(w, tc.discovery)
+					} else {
+						fmt.Fprint(w, `{"titles":[{"npTitleId":"PPSA00000_00","trophyTitles":[]}]}`)
+					}
 				default:
 					t.Error("unexpected request")
 				}
@@ -378,7 +409,12 @@ func TestPSNPartialLibraryReportsEnrichmentIssues(t *testing.T) {
 				return nil
 			})
 			var issues *SyncIssues
-			if !errors.As(err, &issues) || issues.Playtime != tc.wantPlaytime || issues.Trophies != tc.wantTrophies || issues.RateLimited != tc.wantRateLimit {
+			switch {
+			case !tc.wantPlaytime && !tc.wantTrophies:
+				if err != nil {
+					t.Fatalf("explicit empty mapping was not a success: %v", err)
+				}
+			case !errors.As(err, &issues) || issues.Playtime != tc.wantPlaytime || issues.Trophies != tc.wantTrophies || issues.RateLimited != tc.wantRateLimit:
 				t.Fatalf("unexpected sync outcome: %v", err)
 			}
 			if len(published) != 1 || published[0].Progress.TrophiesAt != nil {
@@ -409,5 +445,20 @@ func TestPSNTrophyLookupRecoversOtherTitlesAfterBatchRejection(t *testing.T) {
 	refs, err := client.lookupTrophySets(context.Background(), &session{Access: "fixture"}, []string{"CUSA00000_00", "PPSA00000_00"})
 	if !errors.Is(err, responseStatus(http.StatusNotFound)) || requests.Load() != 3 || len(refs["CUSA00000_00"]) != 1 || len(refs["PPSA00000_00"]) != 0 {
 		t.Fatalf("valid exact mapping lost after rejected batch: refs=%+v requests=%d error=%v", refs, requests.Load(), err)
+	}
+}
+
+func TestPSNPartialDiscoveryKeepsExplicitMappings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"titles":[{"npTitleId":"CUSA00000_00","trophyTitles":[]}]}`)
+	}))
+	defer server.Close()
+	client := NewClient()
+	client.SetHTTPClient(server.Client())
+	client.SetGamelistURL(server.URL)
+	client.SetLimiter(rate.NewLimiter(rate.Inf, 1))
+	mappings, err := client.lookupTrophySets(context.Background(), &session{Access: "fixture-token"}, []string{"CUSA00000_00", "PPSA00000_00"})
+	if _, found := mappings["CUSA00000_00"]; !found || len(mappings) != 1 || err == nil {
+		t.Fatalf("expected a retained explicit mapping and a coverage error: %v, %v", mappings, err)
 	}
 }
