@@ -56,7 +56,15 @@ func LoadUserGameCardsByIDs(ctx context.Context, db *bun.DB, ids []string) ([]mo
 
 // withPlatformRelations loads the platform labels and both playtime layers.
 func withPlatformRelations(q *bun.SelectQuery) *bun.SelectQuery {
-	return q.Relation("PlatformRecord").
+	return q.ColumnExpr("user_game_platform.*").
+		ColumnExpr(`user_game_platform.storefront IS NOT DISTINCT FROM 'playstation-store'
+			AND observed_progress.source_account_id IS NOT NULL AND NOT EXISTS (
+			SELECT 1 FROM user_games psn_game JOIN user_sync_configs psn_cfg
+			ON psn_cfg.user_id=psn_game.user_id AND psn_cfg.storefront='playstation-store'
+			WHERE psn_game.id=user_game_platform.user_game_id
+			AND encode(sha256(convert_to(psn_cfg.storefront_credentials, 'UTF8')), 'hex')=observed_progress.source_account_id
+			) AS playstation_observation_hidden`).
+		Relation("PlatformRecord").
 		Relation("StorefrontRecord").
 		Relation("ManualProgress").
 		Relation("ObservedProgress")

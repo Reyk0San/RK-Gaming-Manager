@@ -24,6 +24,7 @@ const (
 var npssoPattern = regexp.MustCompile(`^[A-Za-z0-9]{64}$`)
 
 type session struct {
+	secrets []string
 	Access  string `json:"access_token"`
 	Refresh string `json:"refresh_token"`
 }
@@ -49,9 +50,7 @@ func (c *Client) startSession(ctx context.Context, npsso string) (session, error
 		return session{}, errors.New("PSN authorization request failed")
 	}
 	req.AddCookie(&http.Cookie{Name: "npsso", Value: npsso})
-	httpClient := *c.httpClient
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return session{}, errors.New("PSN authorization unavailable")
 	}
@@ -67,10 +66,12 @@ func (c *Client) startSession(ctx context.Context, npsso string) (session, error
 		callback.Query().Get("error") != "" || callback.Query().Get("code") == "" {
 		return session{}, ErrInvalidNPSSOToken
 	}
-	return c.exchange(ctx, url.Values{
+	tokens, err := c.exchange(ctx, url.Values{
 		"grant_type": {"authorization_code"}, "redirect_uri": {oauthRedirect},
 		"code": {callback.Query().Get("code")},
 	})
+	tokens.secrets = []string{npsso}
+	return tokens, err
 }
 
 func (c *Client) exchange(ctx context.Context, values url.Values) (session, error) {
@@ -81,7 +82,7 @@ func (c *Client) exchange(ctx context.Context, values url.Values) (session, erro
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(oauthClientID, oauthClientSecret)
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return session{}, errors.New("PSN token service unavailable")
 	}
@@ -101,8 +102,12 @@ func (c *Client) exchange(ctx context.Context, values url.Values) (session, erro
 
 // Refresh only within the running sync. The encrypted NPSSO configuration
 // remains the durable credential, so concurrent jobs cannot overwrite tokens.
-func (c *Client) withSession(ctx context.Context, tokens *session, request func(string) error) error {
-	err := request(tokens.Access)
+func (c *Client) withSession(ctx context.Context, tokens *session, request func(context.Context, string) error) error {
+	requestWithSecrets := func() error {
+		secrets := append(append([]string(nil), tokens.secrets...), tokens.Access, tokens.Refresh)
+		return request(context.WithValue(ctx, psnSecretsKey{}, secrets), tokens.Access)
+	}
+	err := requestWithSecrets()
 	if !errors.Is(err, responseStatus(http.StatusUnauthorized)) {
 		return err
 	}
@@ -118,8 +123,9 @@ func (c *Client) withSession(ctx context.Context, tokens *session, request func(
 	if next.Refresh == "" {
 		next.Refresh = tokens.Refresh
 	}
+	next.secrets = append(tokens.secrets, tokens.Access, tokens.Refresh)
 	*tokens = next
-	if err := request(tokens.Access); errors.Is(err, responseStatus(http.StatusUnauthorized)) {
+	if err := requestWithSecrets(); errors.Is(err, responseStatus(http.StatusUnauthorized)) {
 		return ErrInvalidNPSSOToken
 	} else {
 		return err

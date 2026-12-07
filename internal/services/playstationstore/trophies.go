@@ -12,12 +12,13 @@ import (
 )
 
 type psnTrophySet struct {
-	ID        string `json:"npCommunicationId"`
-	Service   string `json:"npServiceName"`
-	Name      string `json:"trophyTitleName"`
-	Platforms string `json:"trophyTitlePlatform"`
-	Percent   *int   `json:"progress"`
-	Hidden    bool   `json:"hiddenFlag"`
+	ID        string         `json:"npCommunicationId"`
+	Service   string         `json:"npServiceName"`
+	Name      string         `json:"trophyTitleName"`
+	Platforms string         `json:"trophyTitlePlatform"`
+	Percent   *int           `json:"progress"`
+	Hidden    bool           `json:"hiddenFlag"`
+	Defined   map[string]int `json:"definedTrophies"`
 }
 
 type psnGroup struct {
@@ -54,27 +55,29 @@ type trophyPage[T any] struct {
 func collectTrophyPages[T any](ctx context.Context, c *Client, tokens *session, path, service string) ([]T, string, error) {
 	var items []T
 	var version string
+	var total int
 	for offset := 0; ; {
 		values := url.Values{"npServiceName": {service}, "limit": {"100"}, "offset": {strconv.Itoa(offset)}}
 		var page trophyPage[T]
-		err := c.withSession(ctx, tokens, func(access string) error {
+		err := c.withSession(ctx, tokens, func(ctx context.Context, access string) error {
 			return c.get(ctx, c.gamelistURL+path+"?"+values.Encode(), access, &page)
 		})
 		if err != nil {
 			return nil, "", err
 		}
-		if page.Items == nil || (offset != 0 && version != page.Version) {
+		if page.Items == nil || page.Total == nil || *page.Total < 0 ||
+			(offset != 0 && (version != page.Version || total != *page.Total)) {
 			return nil, "", errors.New("incomplete PSN trophy page")
 		}
-		version = page.Version
+		version, total = page.Version, *page.Total
 		items = append(items, page.Items...)
 		if page.Next == nil || *page.Next == 0 {
-			if page.Total != nil && len(items) != *page.Total {
+			if len(items) != total {
 				return nil, "", errors.New("incomplete PSN trophy set")
 			}
 			return items, version, nil
 		}
-		if *page.Next <= offset || *page.Next > 10000 {
+		if *page.Next != offset+len(page.Items) || *page.Next <= offset || *page.Next > 10000 {
 			return nil, "", errors.New("invalid PSN trophy pagination")
 		}
 		offset = *page.Next
@@ -89,7 +92,7 @@ func (c *Client) lookupTrophySets(ctx context.Context, tokens *session, ids []st
 		} `json:"titles"`
 	}
 	query := url.Values{"npTitleIds": {strings.Join(ids, ",")}}
-	err := c.withSession(ctx, tokens, func(access string) error {
+	err := c.withSession(ctx, tokens, func(ctx context.Context, access string) error {
 		return c.get(ctx, c.gamelistURL+"/api/trophy/v1/users/me/titles/trophyTitles?"+query.Encode(), access, &body)
 	})
 	if err != nil {
@@ -117,20 +120,21 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 		return playstationprogress.Set{}, errors.New("PSN trophy set changed during sync")
 	}
 	var groups struct {
-		Items []psnGroup `json:"trophyGroups"`
+		Items   []psnGroup `json:"trophyGroups"`
+		Version string     `json:"trophySetVersion"`
 	}
-	err = c.withSession(ctx, tokens, func(access string) error {
+	err = c.withSession(ctx, tokens, func(ctx context.Context, access string) error {
 		return c.get(ctx, c.gamelistURL+base+path+"?npServiceName="+set.Service, access, &groups)
 	})
 	if err != nil {
 		return playstationprogress.Set{}, err
 	}
-	if len(groups.Items) == 0 {
+	if len(groups.Items) == 0 || (version != "" && groups.Version != "" && version != groups.Version) {
 		return playstationprogress.Set{}, errors.New("PSN trophy groups unavailable")
 	}
 	byID := make(map[int]psnTrophyEarning, len(earnings))
 	for _, item := range earnings {
-		if item.ID == nil || item.Earned == nil {
+		if item.ID == nil || item.Earned == nil || byID[*item.ID].ID != nil {
 			return playstationprogress.Set{}, errors.New("incomplete PSN trophy earning")
 		}
 		byID[*item.ID] = item
@@ -142,9 +146,13 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 	}
 	groupIDs := make(map[string]bool, len(groups.Items))
 	for _, group := range groups.Items {
+		if group.ID == "" || groupIDs[group.ID] {
+			return playstationprogress.Set{}, errors.New("invalid PSN trophy group")
+		}
 		result.Groups = append(result.Groups, playstationprogress.Group{ID: group.ID, Name: group.Name})
 		groupIDs[group.ID] = true
 	}
+	counts := make(map[string]int)
 	for _, def := range definitions {
 		if def.ID == nil {
 			return playstationprogress.Set{}, errors.New("missing PSN trophy id")
@@ -174,10 +182,16 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 				trophy.EarnedAt = &date
 			}
 		}
+		counts[trophy.Category]++
 		result.Trophies = append(result.Trophies, trophy)
 	}
 	if len(byID) != 0 {
 		return playstationprogress.Set{}, errors.New("PSN trophy definitions incomplete")
+	}
+	for _, grade := range []string{"bronze", "silver", "gold", "platinum"} {
+		if expected, known := set.Defined[grade]; known && counts[grade] != expected {
+			return playstationprogress.Set{}, errors.New("PSN trophy counts disagree with definitions")
+		}
 	}
 	return result, nil
 }
@@ -188,6 +202,8 @@ func (c *Client) trophySetsForGame(ctx context.Context, tokens *session, platfor
 		platformName, service = "PS5", "trophy2"
 	}
 	var result []playstationprogress.Set
+	var visible []psnTrophySet
+	seen := make(map[string]bool)
 	for _, ref := range refs {
 		if ref.ID == "" || ref.Service != service {
 			continue
@@ -199,16 +215,21 @@ func (c *Client) trophySetsForGame(ctx context.Context, tokens *session, platfor
 		if !matches {
 			continue
 		}
-		if ref.Hidden {
-			// A deliberately hidden set is not retained in the visible snapshot.
-			if result == nil {
-				result = []playstationprogress.Set{}
-			}
-			continue
+		if seen[ref.ID] {
+			return nil, errors.New("duplicate PSN trophy set")
 		}
+		seen[ref.ID] = true
+		if ref.Hidden {
+			// Record only the explicit removal. Omitted sibling sets are kept.
+			result = append(result, playstationprogress.Set{ID: ref.ID, Hidden: true})
+		} else {
+			visible = append(visible, ref)
+		}
+	}
+	for _, ref := range visible {
 		set, err := c.fetchTrophySet(ctx, tokens, ref)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		result = append(result, set)
 	}

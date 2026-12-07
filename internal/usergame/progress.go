@@ -151,10 +151,15 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
         hours_played = COALESCE(m.hours_played, o.hours_played),
         achievements_unlocked = COALESCE(m.achievements_unlocked, o.achievements_unlocked),
         achievements_total = COALESCE(m.achievements_total, o.achievements_total)
-        FROM (SELECT ?::text AS id) k
-        LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id = k.id
-        LEFT JOIN progress_observations o ON o.user_game_platform_id = k.id
-        WHERE p.id = k.id`, id).Exec(ctx)
+        FROM user_game_platforms target
+        LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id = target.id
+        LEFT JOIN progress_observations o ON o.user_game_platform_id = target.id
+          AND (target.storefront IS DISTINCT FROM 'playstation-store' OR o.source_account_id IS NULL OR EXISTS (
+            SELECT 1 FROM user_games ug JOIN user_sync_configs cfg ON cfg.user_id=ug.user_id AND cfg.storefront='playstation-store'
+            WHERE ug.id=target.user_game_id
+              AND encode(sha256(convert_to(cfg.storefront_credentials, 'UTF8')), 'hex')=o.source_account_id
+          ))
+        WHERE p.id = target.id AND target.id = ?`, id).Exec(ctx)
 	return err
 }
 

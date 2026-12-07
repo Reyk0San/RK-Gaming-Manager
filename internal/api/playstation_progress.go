@@ -155,9 +155,13 @@ func (h *UserGamesHandler) HandlePlayStationProgress(c *echo.Context) error {
 	})
 	start := min(offset, len(filtered))
 	end := start + min(limit, len(filtered)-start)
+	syncedAt := set.ObservedAt
+	if syncedAt == nil {
+		syncedAt = snapshot.TrophiesAt
+	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"platform": label, "available": true, "unlocked": earned, "total": len(set.Trophies),
-		"synced_at": snapshot.TrophiesAt, "official_percent": set.OfficialPercent, "counts": counts,
+		"synced_at": syncedAt, "official_percent": set.OfficialPercent, "counts": counts,
 		"set": set.ID, "sets": choices, "groups": set.Groups, "items": filtered[start:end],
 		"filtered_total": len(filtered), "has_more": end < len(filtered),
 	})

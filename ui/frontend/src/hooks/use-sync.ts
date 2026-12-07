@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import * as syncApi from '@/api/sync';
+import { gameKeys } from './use-games';
 import { SyncStorefront } from '@/types';
 import type {
   SyncConfig,
@@ -266,6 +267,8 @@ export function useConfigurePlaystationStore() {
   return useMutation<PlaystationStoreConfigureResponse, Error, string>({
     mutationFn: (npssoToken: string) => syncApi.configurePlaystationStore(npssoToken),
     onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ['playstation-trophies'] });
+      queryClient.invalidateQueries({ queryKey: gameKeys.all });
       // Invalidate sync configs to refresh connection status
       queryClient.invalidateQueries({ queryKey: syncKeys.configs() });
       queryClient.invalidateQueries({
@@ -301,6 +304,8 @@ export function useDisconnectPlaystationStore() {
   return useMutation<void, Error>({
     mutationFn: syncApi.disconnectPlaystationStore,
     onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ['playstation-trophies'] });
+      queryClient.invalidateQueries({ queryKey: gameKeys.all });
       // Invalidate all PSN-related queries
       queryClient.invalidateQueries({ queryKey: syncKeys.configs() });
       queryClient.invalidateQueries({

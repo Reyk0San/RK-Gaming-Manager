@@ -101,6 +101,12 @@ func TestPlayStationObservationsThroughWorkers(t *testing.T) {
 	}
 	more := int64(7200)
 	run(&more, nil, at.Add(time.Hour))
+	lower := int64(3600)
+	lowerAt := at.Add(90 * time.Minute)
+	run(&lower, nil, lowerAt)
+	if snapshot := load(); *snapshot.PlaytimeSeconds != more || !snapshot.PlaytimeAt.Equal(lowerAt) {
+		t.Fatal("later lower duration regressed the total or did not advance observation time")
+	}
 	run(nil, nil, at.Add(2*time.Hour))
 	if snapshot := load(); *snapshot.PlaytimeSeconds != more || !snapshot.TrophiesAt.Equal(at) || len(snapshot.Sets) != 1 {
 		t.Fatal("missing values overwrote observations")
@@ -161,5 +167,63 @@ func TestPlayStationObservationsThroughWorkers(t *testing.T) {
 	}
 	if _, _, err := playstationprogress.LoadCurrent(ctx, testDB, userID, external, ps4, true); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("old connection snapshot visible: %v", err)
+	}
+}
+
+type psnConnectionChangeAdapter func(func([]tasks.ExternalGameEntry) error) error
+
+func (a psnConnectionChangeAdapter) GetLibrary(_ context.Context, _ int, publish func([]tasks.ExternalGameEntry) error) error {
+	return a(publish)
+}
+
+func TestPlayStationDispatchAbortsAfterConnectionChange(t *testing.T) {
+	for _, outcome := range []string{"batch", "empty-library", "credentials-error"} {
+		t.Run(outcome, func(t *testing.T) {
+			truncateAllTables(t)
+			ctx := context.Background()
+			userID, configID, jobID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			insertTestUser(t, testDB, userID)
+			for _, row := range []struct {
+				sql  string
+				args []any
+			}{
+				{`INSERT INTO user_sync_configs(id,user_id,storefront,frequency,storefront_credentials) VALUES (?,?,'playstation-store','manual','old-connection')`, []any{configID, userID}},
+				{`INSERT INTO jobs(id,user_id,job_type,source,status,priority,total_items) VALUES (?,?,'sync','playstation-store','pending','low',0)`, []any{jobID, userID}},
+				{`INSERT INTO external_games(id,user_id,storefront,external_id,title,is_available) VALUES ('keep-psn',?,'playstation-store','PPSA-old','Keep',true)`, []any{userID}},
+			} {
+				if _, err := testDB.NewRaw(row.sql, row.args...).Exec(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			adapter := psnConnectionChangeAdapter(func(publish func([]tasks.ExternalGameEntry) error) error {
+				if _, err := testDB.NewRaw(`UPDATE user_sync_configs SET storefront_credentials='new-connection' WHERE id=?`, configID).Exec(ctx); err != nil {
+					t.Fatal(err)
+				}
+				switch outcome {
+				case "batch":
+					return publish([]tasks.ExternalGameEntry{{ExternalID: "PPSA-stale", Title: "Stale title", Platforms: []string{"playstation-5"}}})
+				case "credentials-error":
+					return tasks.ErrCredentials
+				default:
+					return nil
+				}
+			})
+			worker := tasks.DispatchSyncWorker{DB: testDB, Adapter: adapterFactory(adapter)}
+			if err := worker.Work(ctx, &river.Job[tasks.DispatchSyncArgs]{Args: tasks.DispatchSyncArgs{JobID: jobID, UserID: userID, Storefront: "playstation-store"}}); err != nil {
+				t.Fatal(err)
+			}
+			var status string
+			var available, credentialError bool
+			var count int
+			if err := testDB.NewRaw(`SELECT j.status,e.is_available,c.credentials_error,
+				(SELECT count(*) FROM external_games WHERE user_id=j.user_id)
+				FROM jobs j JOIN external_games e ON e.user_id=j.user_id JOIN user_sync_configs c ON c.user_id=j.user_id
+				WHERE j.id=? AND e.id='keep-psn'`, jobID).Scan(ctx, &status, &available, &credentialError, &count); err != nil {
+				t.Fatal(err)
+			}
+			if status != "failed" || !available || credentialError || count != 1 {
+				t.Fatalf("stale dispatch published changes: %s %v %v %d", status, available, credentialError, count)
+			}
+		})
 	}
 }

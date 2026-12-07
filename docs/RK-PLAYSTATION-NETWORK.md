@@ -13,8 +13,11 @@ de renouvellement issus de l’échange restent en mémoire pendant la requête 
 tâche. Sur une réponse HTTP 401 pendant la synchronisation, RK peut renouveler le
 jeton et réessayer la lecture une fois. Au prochain lancement, RK repart du NPSSO
 chiffré. Une expiration détectée demande de reconnecter le compte dans le même
-formulaire. La déconnexion retire le secret et rend les instantanés de cette
-connexion inaccessibles via l’API du jeu. Une nouvelle connexion doit se
+formulaire. La déconnexion retire le secret, rend les instantanés de cette
+connexion inaccessibles via l’API du jeu et retire leurs valeurs automatiques de
+la fiche. Les valeurs manuelles et les observations historiques restent en
+base. Une synchro lancée avant un changement de connexion ne peut plus publier
+de lots ou appliquer son balayage de disponibilité après ce changement. Une nouvelle connexion doit se
 synchroniser pour obtenir ses observations.
 
 Le flux d’autorisation s’arrête lorsque Sony demande une interaction. Garder la
@@ -57,10 +60,23 @@ jusqu’à deux tentatives supplémentaires bornées, en tenant compte de
 pour le reste de ce passage. L’échec de la lecture des achats arrête l’import
 pour protéger la bibliothèque locale. Un échec de l’historique ou d’un ensemble
 de trophées préserve les métriques précédentes et laisse les achats utilisables.
+Un ensemble absent d'une réponse partielle conserve ses données et sa date
+d'observation. Sony peut signaler explicitement qu'un ensemble est caché, auquel
+cas seul cet ensemble est retiré de l'affichage.
 Les instantanés sont enregistrés progressivement. Après une interruption,
 River reprend selon sa politique existante et les écritures idempotentes
 protègent les données déjà persistées. Les appels Sony partiels restent
 diagnostiquables dans les logs avec des erreurs sans corps de réponse.
+
+### Temps de jeu cumulatif
+
+Pour une même connexion PSN, un relèvement du compteur remplace le total
+observé. Une mesure reçue plus tard mais inférieure conserve le maximum avec
+`GREATEST` et avance la date de dernière observation réussie. Par exemple,
+7 200 s à 10 h puis 3 600 s à 11 h donnent 7 200 s observées à 11 h. Une
+réponse sans durée conserve le total et l'horodatage. Une mesure plus ancienne
+que celle déjà enregistrée est ignorée. Une nouvelle connexion obtient son
+propre compteur. Les surcharges manuelles sont indépendantes de ce maximum.
 
 ## Audit technique et risques
 
@@ -85,23 +101,53 @@ retenues. Voir la documentation communautaire pour le contrat de lecture.
 
 ## Mise à jour et retour arrière sur TrueNAS/Dockge
 
-1. Sauvegarder la base et la clé de chiffrement, puis noter le tag ou digest
-   de l’image actuellement utilisée par Dockge.
-2. Sur une stack de test, pointer `RK_IMAGE` vers une image issue de la révision
-   revue, conserver les volumes et secrets, puis recréer le service applicatif.
-   Utiliser TLS pour l’accès au formulaire NPSSO.
-3. Appliquer les migrations depuis `/migrate` ou avec la commande `migrate`
-   documentée. La migration `20261029000003_playstation_progress` ajoute une
-   table d’instantanés. Elle laisse les entrées Steam, les heures et les
-   surcharges historiques intactes, y compris les anciens zéros ambigus.
-4. Valider une première synchronisation de test avant d’activer la fréquence
-   périodique. Vérifier la connexion, les variantes PS4/PS5, les permissions
-   Sony, les dates, les comptes avec DLC et le maintien des surcharges.
-5. Pour revenir en arrière, repointer Dockge vers l’image précédente avec les
-   mêmes volumes. Si la version précédente exige son schéma exact, restaurer
-   la sauvegarde pré-migration selon la procédure existante. La migration
-   descendante supprime les instantanés PSN de cette table. Garder une sauvegarde
-   avant tout retour de schéma.
+### Sauvegarde pré-migration
+
+Depuis le dossier de la stack Dockge, relever le digest de `RK_IMAGE` et
+conserver une copie privée du fichier Compose, de son fichier d'environnement
+et de la clé `DB_ENCRYPTION_KEY`. Ce jeu de fichiers et le dump permettent de
+retrouver les connexions chiffrées. Garder la clé et le dump dans un emplacement
+protégé, hors du dossier servi par l'application.
+
+Pour le PostgreSQL local du Compose RK, mettre l'application en pause pendant
+la prise de sauvegarde. Adapter `rk` si la stack utilise d'autres identifiants
+de base et ne pas inclure de mot de passe dans la ligne de commande.
+
+```sh
+umask 077
+docker compose stop app
+docker compose exec -T db pg_dump -U rk -d rk -Fc > rk-pre-playstation.dump
+docker compose exec -T db pg_restore --list < rk-pre-playstation.dump
+```
+
+Vérifier le code de sortie de chaque commande. Restaurer le dump sur une base
+jetable distincte et contrôler quelques jeux Steam, leurs observations et une
+surcharge manuelle à zéro avant la migration. Pour une base externe, prendre
+le dump ou un instantané transactionnel avec l'outil d'administration de cette
+base, puis effectuer le même essai de restauration. Garder la version PostgreSQL
+et les volumes relevés avant l'opération.
+
+### Migration et restauration
+
+1. Sur la stack de test, pointer `RK_IMAGE` vers la révision revue, conserver
+   les volumes et secrets, puis recréer le service applicatif. Appliquer les
+   migrations depuis `/migrate` ou avec la commande `migrate` documentée.
+   `20261029000003_playstation_progress` ajoute uniquement une table.
+2. Vérifier les jeux Steam et les surcharges existantes avant d'activer des
+   synchronisations. Avec un compte PSN autorisé, vérifier ensuite les variantes
+   PS4/PS5, les permissions Sony, les dates et les DLC.
+3. En cas de retour arrière, arrêter l'application. Conserver une sauvegarde
+   post-migration si des observations PSN doivent être gardées. Restaurer le
+   dump pré-migration dans une base vide séparée, avec un rôle compatible, en
+   utilisant `pg_restore --exit-on-error --no-owner`. Vérifier les données
+   restaurées avant de rediriger la stack vers cette base. Reprendre le digest
+   d'origine et la clé d'origine, puis relancer l'application. Les autres
+   modifications effectuées après la sauvegarde restent dans la base actuelle.
+4. Si l'opérateur choisit une rétrogradation de schéma sur une copie de la base,
+   la migration descendante supprime les instantanés PSN. L'essai de montée et
+   de descente compare en PostgreSQL les observations et surcharges Steam
+   existantes. Conserver le dump et l'ancienne base jusqu'à validation du
+   redémarrage.
 
 Les essais de cette branche utilisent des fixtures sans identifiants personnels.
 Un test avec un compte réel autorisé, sur une stack de validation et avec les

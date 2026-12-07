@@ -96,7 +96,14 @@ func toUserGamePlatformResponse(ugp models.UserGamePlatform) userGamePlatformRes
 	if ugp.ManualProgress != nil {
 		resp.Playtime.ManualHours = ugp.ManualProgress.HoursPlayed
 	}
-	if ugp.ObservedProgress != nil && ugp.ObservedProgress.HoursPlayed != nil {
+	if ugp.PlayStationObservationHidden {
+		resp.HoursPlayed = resp.Playtime.ManualHours
+		resp.AchievementsUnlocked, resp.AchievementsTotal = nil, nil
+		if ugp.ManualProgress != nil {
+			resp.AchievementsUnlocked, resp.AchievementsTotal = ugp.ManualProgress.AchievementsUnlocked, ugp.ManualProgress.AchievementsTotal
+		}
+	}
+	if !ugp.PlayStationObservationHidden && ugp.ObservedProgress != nil && ugp.ObservedProgress.HoursPlayed != nil {
 		resp.Playtime.ObservedHours = ugp.ObservedProgress.HoursPlayed
 		resp.Playtime.ObservedAt = &ugp.ObservedProgress.ObservedAt
 	}
@@ -130,10 +137,11 @@ func toUserGameWithPlatformsResponse(ug models.UserGame) userGameWithPlatformsRe
 	resp := userGameWithPlatformsResponse{UserGame: ug}
 	var totalHours float64
 	for _, p := range ug.Platforms {
-		if p.HoursPlayed != nil {
-			totalHours += *p.HoursPlayed
+		platform := toUserGamePlatformResponse(p)
+		if platform.HoursPlayed != nil {
+			totalHours += *platform.HoursPlayed
 		}
-		resp.Platforms = append(resp.Platforms, toUserGamePlatformResponse(p))
+		resp.Platforms = append(resp.Platforms, platform)
 	}
 	resp.HoursPlayed = totalHours
 	if resp.Platforms == nil {

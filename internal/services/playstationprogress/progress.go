@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/drzero42/nexorious/internal/services/steamprogress"
@@ -20,11 +21,13 @@ type Snapshot struct {
 }
 
 type Set struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	OfficialPercent *int     `json:"official_percent,omitempty"`
-	Groups          []Group  `json:"groups"`
-	Trophies        []Trophy `json:"trophies"`
+	Hidden          bool       `json:"hidden,omitempty"`
+	ObservedAt      *time.Time `json:"observed_at,omitempty"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	OfficialPercent *int       `json:"official_percent,omitempty"`
+	Groups          []Group    `json:"groups"`
+	Trophies        []Trophy   `json:"trophies"`
 }
 
 type Group struct {
@@ -48,26 +51,28 @@ type Trophy struct {
 
 // Save holds the config lock while publishing. A partial response updates
 // only its successful metric, and a delayed retry cannot replace a newer read.
-func Save(ctx context.Context, db *bun.DB, userID, configID, externalID, platform string, credentials *string, p Snapshot) error {
+func Save(ctx context.Context, db bun.IDB, userID, configID, externalID, platform string, credentials *string, p Snapshot) error {
 	if p.PlaytimeSeconds == nil && p.Sets == nil {
 		return nil
 	}
+	if credentials == nil {
+		return ErrConnectionChanged
+	}
 	var sets any
 	if p.Sets != nil {
-		raw, err := json.Marshal(p.Sets)
+		setsAt := append([]Set{}, p.Sets...)
+		for i := range setsAt {
+			setsAt[i].ObservedAt = p.TrophiesAt
+		}
+		raw, err := json.Marshal(setsAt)
 		if err != nil {
 			return err
 		}
 		sets = json.RawMessage(raw)
 	}
 	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		var current *string
-		if err := tx.NewRaw(`SELECT storefront_credentials FROM user_sync_configs
-			WHERE id=? AND user_id=? AND storefront='playstation-store' FOR SHARE`, configID, userID).Scan(ctx, &current); err != nil {
+		if err := LockConnection(ctx, tx, userID, configID, steamprogress.CredentialTag(credentials)); err != nil {
 			return err
-		}
-		if current == nil || credentials == nil || *current != *credentials {
-			return errors.New("PlayStation connection changed during sync")
 		}
 		_, err := tx.NewRaw(`INSERT INTO playstation_progress_snapshots AS old
 			(external_game_id, platform, credential_tag, playtime_seconds, playtime_at, sets, trophies_at)
@@ -77,7 +82,17 @@ func Save(ctx context.Context, db *bun.DB, userID, configID, externalID, platfor
 					THEN GREATEST(EXCLUDED.playtime_seconds, old.playtime_seconds) ELSE old.playtime_seconds END,
 				playtime_at = GREATEST(old.playtime_at, EXCLUDED.playtime_at),
 				sets = CASE WHEN EXCLUDED.trophies_at >= old.trophies_at OR old.trophies_at IS NULL
-					THEN COALESCE(EXCLUDED.sets, old.sets) ELSE old.sets END,
+					THEN CASE WHEN EXCLUDED.sets IS NULL THEN old.sets ELSE (
+						SELECT COALESCE(jsonb_agg(entry ORDER BY entry->>'id'), '[]'::jsonb) FROM (
+							SELECT entry FROM jsonb_array_elements(EXCLUDED.sets) AS source(entry)
+							UNION ALL
+							SELECT CASE WHEN entry->>'observed_at' IS NOT NULL THEN entry
+								ELSE entry || jsonb_build_object('observed_at', old.trophies_at) END
+							FROM jsonb_array_elements(old.sets) AS prior(entry)
+							WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(EXCLUDED.sets) AS incoming(value)
+								WHERE value->>'id'=entry->>'id')
+						) combined
+					) END ELSE old.sets END,
 				trophies_at = GREATEST(old.trophies_at, EXCLUDED.trophies_at)`,
 			platform, steamprogress.CredentialTag(credentials), p.PlaytimeSeconds, p.PlaytimeAt, sets, p.TrophiesAt,
 			externalID, userID).Exec(ctx)
@@ -111,5 +126,19 @@ func LoadCurrent(ctx context.Context, db bun.IDB, userID, externalID, platform s
 			return nil, tag, err
 		}
 	}
+	p.Sets = slices.DeleteFunc(p.Sets, func(set Set) bool { return set.Hidden })
 	return &p, tag, nil
+}
+
+var ErrConnectionChanged = errors.New("PlayStation connection changed during sync")
+
+// LockConnection keeps publication and configuration changes serialized.
+func LockConnection(ctx context.Context, db bun.IDB, userID, configID, expected string) error {
+	var current *string
+	err := db.NewRaw(`SELECT storefront_credentials FROM user_sync_configs
+		WHERE id=? AND user_id=? AND storefront='playstation-store' FOR SHARE`, configID, userID).Scan(ctx, &current)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && steamprogress.CredentialTag(current) != expected) {
+		return ErrConnectionChanged
+	}
+	return err
 }

@@ -14,7 +14,6 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/drzero42/nexorious/internal/observability"
 	"github.com/drzero42/nexorious/internal/services/playstationprogress"
 )
 
@@ -40,17 +39,15 @@ type Client struct {
 	graphqlURL      string
 	graphqlPageSize int
 	limiter         *rate.Limiter
-	// authFn overrides psnsdk authentication; used in tests only.
+	// authFn overrides authentication; used in tests only.
 	authFn func(ctx context.Context, npssoToken string) (string, error)
 }
 
 // NewClient creates a new PSN client with production defaults.
 func NewClient() *Client {
 	return &Client{
-		httpClient: &http.Client{
-			Transport: observability.HTTPTransport(), Timeout: 30 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		// Credential-bearing requests bypass the logging/tracing transport.
+		httpClient:      &http.Client{Timeout: 30 * time.Second},
 		authURL:         "https://ca.account.sony.com/api/authz/v3/oauth",
 		profileURL:      "https://us-prof.np.community.playstation.net/userProfile/v1/users/me/profile2?fields=onlineId,npId",
 		gamelistURL:     "https://m.np.playstation.com",
@@ -77,7 +74,7 @@ func (c *Client) GetAccountInfo(ctx context.Context, npssoToken string) (*PSNAcc
 			AccountID string `json:"npId"`
 		} `json:"profile"`
 	}
-	if err := c.withSession(ctx, &tokens, func(access string) error {
+	if err := c.withSession(ctx, &tokens, func(ctx context.Context, access string) error {
 		return c.get(ctx, c.profileURL, access, &body)
 	}); err != nil {
 		if errors.Is(err, ErrInvalidNPSSOToken) {
@@ -307,13 +304,13 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 	}
 
 	var purchased, played map[string]ExternalGameEntry
-	if err := c.withSession(ctx, &tokens, func(access string) error {
+	if err := c.withSession(ctx, &tokens, func(ctx context.Context, access string) error {
 		purchased, err = c.fetchPurchasedGames(ctx, access)
 		return err
 	}); err != nil {
 		return err
 	}
-	if err := c.withSession(ctx, &tokens, func(access string) error {
+	if err := c.withSession(ctx, &tokens, func(ctx context.Context, access string) error {
 		played, err = c.fetchPlayHistory(ctx, access)
 		return err
 	}); err != nil {
@@ -371,7 +368,8 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 					if err != nil {
 						trophiesLimited = errors.Is(err, responseStatus(http.StatusTooManyRequests))
 						slog.WarnContext(ctx, "PSN trophy snapshot incomplete", "error", err)
-					} else if sets != nil {
+					}
+					if sets != nil {
 						snapshot.Sets, snapshot.TrophiesAt = sets, &observedAt
 					}
 				}

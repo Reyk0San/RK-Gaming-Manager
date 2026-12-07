@@ -84,7 +84,7 @@ func nullableJSON(b []byte) any {
 	return json.RawMessage(b)
 }
 
-func upsertExternalGame(ctx context.Context, db *bun.DB, e ExternalGameEntry, p DispatchSyncArgs) (egID string, isSkipped bool) {
+func upsertExternalGame(ctx context.Context, db bun.IDB, e ExternalGameEntry, p DispatchSyncArgs) (egID string, isSkipped bool) {
 	var row struct {
 		ID        string `bun:"id"`
 		IsSkipped bool   `bun:"is_skipped"`
@@ -133,7 +133,7 @@ func upsertExternalGame(ctx context.Context, db *bun.DB, e ExternalGameEntry, p 
 	return row.ID, row.IsSkipped
 }
 
-func upsertPlatforms(ctx context.Context, db *bun.DB, egID string, platforms []string, playtimeHours float64, achievementsUnlocked, achievementsTotal *int) {
+func upsertPlatforms(ctx context.Context, db bun.IDB, egID string, platforms []string, playtimeHours float64, achievementsUnlocked, achievementsTotal *int) {
 	for i, platform := range platforms {
 		hours := 0.0
 		var unlocked, total *int
@@ -156,16 +156,20 @@ func upsertPlatforms(ctx context.Context, db *bun.DB, egID string, platforms []s
 	}
 }
 
-func insertJobItem(ctx context.Context, db *bun.DB, egID string, e ExternalGameEntry, p DispatchSyncArgs) string {
+func insertJobItem(ctx context.Context, db bun.IDB, egID string, e ExternalGameEntry, p DispatchSyncArgs, connectionTag string) string {
+	metadata := json.RawMessage("{}")
+	if p.Storefront == "playstation-store" {
+		metadata, _ = json.Marshal(map[string]string{"psn_connection_tag": connectionTag}) //nolint:errcheck // strings marshal without error
+	}
 	var row struct {
 		ID string `bun:"id"`
 	}
 	if err := db.NewRaw(`
 		INSERT INTO job_items (id, job_id, user_id, item_key, source_title, external_game_id, source_metadata, status, result, igdb_candidates, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, '{}', 'pending', '{}', '[]', now())
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '{}', '[]', now())
 		ON CONFLICT (job_id, item_key) DO NOTHING
 		RETURNING id`,
-		uuid.NewString(), p.JobID, p.UserID, e.ExternalID, e.Title, egID,
+		uuid.NewString(), p.JobID, p.UserID, e.ExternalID, e.Title, egID, metadata,
 	).Scan(ctx, &row); err != nil {
 		// sql.ErrNoRows means ON CONFLICT fired — item already exists; skip silently.
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -200,10 +204,25 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 		return nil
 	}
 
+	connectionTag := steamprogress.CredentialTag(cfg.StorefrontCredentials)
+	// Publish only while the same PSN connection is current. Do not retain
+	// the lock across Sony requests or River enqueues.
+	withConnection := func(write func(bun.IDB) error) error {
+		if p.Storefront != "playstation-store" {
+			return write(w.DB)
+		}
+		return w.DB.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			if err := playstationprogress.LockConnection(ctx, tx, p.UserID, cfg.ID, connectionTag); err != nil {
+				return err
+			}
+			return write(tx)
+		})
+	}
+
 	// Build adapter (credential loading, decryption, and token refresh happen inside).
 	adapter, err := w.Adapter(ctx, p.Storefront, cfg)
 	if errors.Is(err, ErrCredentials) {
-		handleCredentialError(ctx, w.DB, p, cfg.CredentialsError)
+		handleCredentialError(ctx, w.DB, p, cfg.CredentialsError, cfg.StorefrontCredentials)
 		return nil
 	}
 	if err != nil {
@@ -221,48 +240,53 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 	if err := adapter.GetLibrary(ctx, 10, func(batch []ExternalGameEntry) error {
 		var batchItemIDs []string
 		skippedInBatch := 0
-		for _, e := range batch {
-			fetchedIDs[e.ExternalID] = struct{}{}
-			// Every external game must have at least one platform; default to PC
-			// (Windows) when the adapter reports none. Platform-slug validity is
-			// enforced by the external_game_platforms -> platforms(name) foreign key,
-			// so adapters must emit canonical platforms.name slugs.
-			platforms := e.Platforms
-			if len(platforms) == 0 {
-				platforms = []string{"pc-windows"}
-			}
-			egID, isSkipped := upsertExternalGame(ctx, w.DB, e, p)
-			if egID == "" {
-				continue
-			}
-			if p.Storefront == "steam" && e.SteamProgress != nil {
-				if err := steamprogress.Save(ctx, w.DB, p.UserID, cfg.ID, egID, cfg.StorefrontCredentials, *e.SteamProgress); err != nil {
-					return err
+		if err := withConnection(func(db bun.IDB) error {
+			for _, e := range batch {
+				fetchedIDs[e.ExternalID] = struct{}{}
+				// Every external game must have at least one platform; default to PC
+				// (Windows) when the adapter reports none. Platform-slug validity is
+				// enforced by the external_game_platforms -> platforms(name) foreign key,
+				// so adapters must emit canonical platforms.name slugs.
+				platforms := e.Platforms
+				if len(platforms) == 0 {
+					platforms = []string{"pc-windows"}
 				}
-			}
-			if p.Storefront == "playstation-store" && e.PlayStationProgress != nil && len(platforms) == 1 {
-				if err := playstationprogress.Save(ctx, w.DB, p.UserID, cfg.ID, egID, platforms[0], cfg.StorefrontCredentials, *e.PlayStationProgress); err != nil {
-					return err
+				egID, isSkipped := upsertExternalGame(ctx, db, e, p)
+				if egID == "" {
+					continue
 				}
-			}
-			seenPlatforms[egID] = append(seenPlatforms[egID], platforms...)
-			upsertPlatforms(ctx, w.DB, egID, platforms, e.PlaytimeHours, e.AchievementsUnlocked, e.AchievementsTotal)
-			if isSkipped {
-				skippedInBatch++
-				slog.DebugContext(ctx, "dispatch_sync: game is user-skipped, not enqueuing for matching",
-					"external_id", e.ExternalID, "title", e.Title)
-				if _, err := w.DB.NewRaw(
-					`INSERT INTO changes (id, job_id, user_id, external_game_id, change_type, title, created_at)
+				if p.Storefront == "steam" && e.SteamProgress != nil {
+					if err := steamprogress.Save(ctx, w.DB, p.UserID, cfg.ID, egID, cfg.StorefrontCredentials, *e.SteamProgress); err != nil {
+						return err
+					}
+				}
+				if p.Storefront == "playstation-store" && e.PlayStationProgress != nil && len(platforms) == 1 {
+					if err := playstationprogress.Save(ctx, db, p.UserID, cfg.ID, egID, platforms[0], cfg.StorefrontCredentials, *e.PlayStationProgress); err != nil {
+						return err
+					}
+				}
+				seenPlatforms[egID] = append(seenPlatforms[egID], platforms...)
+				upsertPlatforms(ctx, db, egID, platforms, e.PlaytimeHours, e.AchievementsUnlocked, e.AchievementsTotal)
+				if isSkipped {
+					skippedInBatch++
+					slog.DebugContext(ctx, "dispatch_sync: game is user-skipped, not enqueuing for matching",
+						"external_id", e.ExternalID, "title", e.Title)
+					if _, err := db.NewRaw(
+						`INSERT INTO changes (id, job_id, user_id, external_game_id, change_type, title, created_at)
 					 VALUES (?, ?, ?, ?, 'skipped', ?, now())`,
-					uuid.NewString(), p.JobID, p.UserID, egID, e.Title,
-				).Exec(ctx); err != nil {
-					slog.WarnContext(ctx, "dispatch_sync: insert sync_change (skipped)", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-				}
-			} else {
-				if itemID := insertJobItem(ctx, w.DB, egID, e, p); itemID != "" {
-					batchItemIDs = append(batchItemIDs, itemID)
+						uuid.NewString(), p.JobID, p.UserID, egID, e.Title,
+					).Exec(ctx); err != nil {
+						slog.WarnContext(ctx, "dispatch_sync: insert sync_change (skipped)", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+					}
+				} else {
+					if itemID := insertJobItem(ctx, db, egID, e, p, connectionTag); itemID != "" {
+						batchItemIDs = append(batchItemIDs, itemID)
+					}
 				}
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		totalProcessed += len(batch)
 		slog.DebugContext(ctx, "dispatch_sync: batch complete",
@@ -280,7 +304,7 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 			return ctx.Err()
 		}
 		if errors.Is(err, ErrCredentials) {
-			handleCredentialError(ctx, w.DB, p, cfg.CredentialsError)
+			handleCredentialError(ctx, w.DB, p, cfg.CredentialsError, cfg.StorefrontCredentials)
 			return nil
 		}
 		slog.ErrorContext(ctx, "dispatch_sync: library fetch failed", logging.KeySource, p.Storefront, logging.KeyErr, err, logging.Cat(logging.CategoryExternalAPI))
@@ -288,49 +312,56 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 		return nil
 	}
 
-	// Stale platform sweep: remove platform rows no longer present upstream.
-	for egID, platforms := range seenPlatforms {
-		if _, err := w.DB.NewRaw(`
+	if err := withConnection(func(db bun.IDB) error {
+		// Stale platform sweep: remove platform rows no longer present upstream.
+		for egID, platforms := range seenPlatforms {
+			if _, err := db.NewRaw(`
 			DELETE FROM external_game_platforms
 			WHERE external_game_id = ? AND platform NOT IN (?)`,
-			egID, bun.List(platforms),
-		).Exec(ctx); err != nil {
-			slog.WarnContext(ctx, "dispatch_sync: delete stale platforms failed", logging.KeyErr, err, logging.KeyExternalGameID, egID, logging.Cat(logging.CategoryDB))
-		}
-	}
-
-	// Mark removed games as unavailable and write changes('removed').
-	var available []models.ExternalGame
-	if err := w.DB.NewSelect().Model(&available).
-		Where("user_id = ? AND storefront = ? AND is_available = true", p.UserID, p.Storefront).
-		Scan(ctx); err != nil {
-		slog.WarnContext(ctx, "dispatch_sync: query available games failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-	}
-	for _, eg := range available {
-		if _, found := fetchedIDs[eg.ExternalID]; !found {
-			if _, err := w.DB.NewRaw(
-				`UPDATE external_games SET is_available = false, updated_at = now() WHERE id = ?`,
-				eg.ID,
+				egID, bun.List(platforms),
 			).Exec(ctx); err != nil {
-				slog.WarnContext(ctx, "dispatch_sync: mark game unavailable failed", logging.KeyErr, err, logging.KeyExternalGameID, eg.ID, logging.Cat(logging.CategoryDB))
+				slog.WarnContext(ctx, "dispatch_sync: delete stale platforms failed", logging.KeyErr, err, logging.KeyExternalGameID, egID, logging.Cat(logging.CategoryDB))
 			}
-			if _, err := w.DB.NewRaw(
-				`INSERT INTO changes (id, job_id, user_id, external_game_id, change_type, title, created_at)
+		}
+
+		// Mark removed games as unavailable and write changes('removed').
+		var available []models.ExternalGame
+		if err := db.NewSelect().Model(&available).
+			Where("user_id = ? AND storefront = ? AND is_available = true", p.UserID, p.Storefront).
+			Scan(ctx); err != nil {
+			slog.WarnContext(ctx, "dispatch_sync: query available games failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+		}
+		for _, eg := range available {
+			if _, found := fetchedIDs[eg.ExternalID]; !found {
+				if _, err := db.NewRaw(
+					`UPDATE external_games SET is_available = false, updated_at = now() WHERE id = ?`,
+					eg.ID,
+				).Exec(ctx); err != nil {
+					slog.WarnContext(ctx, "dispatch_sync: mark game unavailable failed", logging.KeyErr, err, logging.KeyExternalGameID, eg.ID, logging.Cat(logging.CategoryDB))
+				}
+				if _, err := db.NewRaw(
+					`INSERT INTO changes (id, job_id, user_id, external_game_id, change_type, title, created_at)
 				 VALUES (?, ?, ?, ?, 'removed', ?, now())`,
-				uuid.NewString(), p.JobID, p.UserID, eg.ID, eg.Title,
-			).Exec(ctx); err != nil {
-				slog.WarnContext(ctx, "dispatch_sync: insert sync_change (removed) failed", logging.KeyErr, err, logging.KeyExternalGameID, eg.ID, logging.Cat(logging.CategoryDB))
+					uuid.NewString(), p.JobID, p.UserID, eg.ID, eg.Title,
+				).Exec(ctx); err != nil {
+					slog.WarnContext(ctx, "dispatch_sync: insert sync_change (removed) failed", logging.KeyErr, err, logging.KeyExternalGameID, eg.ID, logging.Cat(logging.CategoryDB))
+				}
 			}
 		}
-	}
 
-	// Update last_synced_at and clear any prior credentials_error flag.
-	syncedNow := time.Now().UTC()
-	if _, err := w.DB.NewRaw(
-		`UPDATE user_sync_configs SET last_synced_at = ?, credentials_error = false, updated_at = now() WHERE user_id = ? AND storefront = ? AND (storefront <> 'playstation-store' OR storefront_credentials IS NOT DISTINCT FROM ?)`,
-		syncedNow, p.UserID, p.Storefront, cfg.StorefrontCredentials,
-	).Exec(context.Background()); err != nil {
-		slog.WarnContext(ctx, "dispatch_sync: update last_synced_at failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+		// Update last_synced_at and clear any prior credentials_error flag.
+		syncedNow := time.Now().UTC()
+		if _, err := db.NewRaw(
+			`UPDATE user_sync_configs SET last_synced_at = ?, credentials_error = false, updated_at = now() WHERE user_id = ? AND storefront = ? AND (storefront <> 'playstation-store' OR storefront_credentials IS NOT DISTINCT FROM ?)`,
+			syncedNow, p.UserID, p.Storefront, cfg.StorefrontCredentials,
+		).Exec(ctx); err != nil {
+			slog.WarnContext(ctx, "dispatch_sync: update last_synced_at failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+		}
+
+		return nil
+	}); err != nil {
+		failSyncJob(ctx, w.DB, p.JobID, err.Error())
+		return nil
 	}
 
 	// Dispatch is fully complete — every batch has been streamed and enqueued.
@@ -401,18 +432,22 @@ func failSyncJob(ctx context.Context, db *bun.DB, jobID, msg string) {
 // that actionable event; everyone else falls back to sync.failed so they are
 // not left silent. While the storefront stays broken (priorErr == true) no
 // notification is sent, so repeated scheduled syncs do not nag.
-func handleCredentialError(ctx context.Context, db *bun.DB, p DispatchSyncArgs, priorErr bool) {
+func handleCredentialError(ctx context.Context, db *bun.DB, p DispatchSyncArgs, priorErr bool, credentials *string) {
 	markSyncJobFailed(ctx, db, p.JobID, "credentials error")
 	// A credentials failure is a hard sync failure; record it so it is visible
 	// in nexorious_sync_total rather than silently absent (see failSyncJob).
 	if p.Storefront != "" {
 		observability.RecordSyncOutcome(ctx, p.Storefront, "failed")
 	}
-	if _, err := db.NewRaw(
-		`UPDATE user_sync_configs SET credentials_error = true, updated_at = now() WHERE user_id = ? AND storefront = ?`,
-		p.UserID, p.Storefront,
-	).Exec(ctx); err != nil {
+	result, err := db.NewRaw(`UPDATE user_sync_configs SET credentials_error = true, updated_at = now()
+		WHERE user_id = ? AND storefront = ? AND (storefront <> 'playstation-store' OR storefront_credentials IS NOT DISTINCT FROM ?)`,
+		p.UserID, p.Storefront, credentials).Exec(ctx)
+	if err != nil {
 		slog.WarnContext(ctx, "dispatch_sync: flag credentials_error failed", logging.KeyErr, err, logging.KeyUserID, p.UserID, logging.KeySource, p.Storefront, logging.Cat(logging.CategoryDB))
+		return
+	}
+	if affected, _ := result.RowsAffected(); p.Storefront == "playstation-store" && affected == 0 {
+		return
 	}
 
 	if priorErr {
@@ -754,6 +789,14 @@ func (w *UserGameWorker) Work(ctx context.Context, job *river.Job[UserGameArgs])
 	}
 	// Steam metrics are scoped to the currently connected account. Never project
 	// legacy cached counts from a different account over a fresh observation.
+	var psnJob struct {
+		ConnectionTag *string `json:"psn_connection_tag"`
+	}
+	if eg.Storefront == "playstation-store" {
+		if err := json.Unmarshal(item.SourceMetadata, &psnJob); err != nil {
+			return errors.New("invalid PlayStation sync metadata")
+		}
+	}
 	var steamSnapshot *steamprogress.Progress
 	var err error
 	if eg.Storefront == "steam" {
@@ -796,6 +839,11 @@ func (w *UserGameWorker) Work(ctx context.Context, job *river.Job[UserGameArgs])
 			snapshot, tag, err := playstationprogress.LoadCurrent(ctx, w.DB, item.UserID, eg.ID, egp.Platform, false)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
+			}
+			if psnJob.ConnectionTag != nil && *psnJob.ConnectionTag != tag {
+				markItemFailed(ctx, w.DB, &item, "PlayStation connection changed; sync again", "process_sync_item")
+				SyncCheckJobCompletion(ctx, w.DB, w.RiverClient, item.JobID)
+				return nil
 			}
 			hours = nil
 			egp.AchievementsUnlocked, egp.AchievementsTotal = nil, nil

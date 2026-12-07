@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/time/rate"
@@ -69,7 +71,7 @@ func TestPSNSessionRefreshAndInteractiveSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result struct{ OK bool }
-	err = client.withSession(ctx, &session, func(access string) error {
+	err = client.withSession(ctx, &session, func(ctx context.Context, access string) error {
 		return client.get(ctx, srv.URL+"/request", access, &result)
 	})
 	if err != nil || !result.OK || tokenRequests != 2 || session.Refresh != "refresh-fixture" {
@@ -126,7 +128,7 @@ func TestPSNTrophiesExactVersionsAndHiddenFields(t *testing.T) {
 	client.SetHTTPClient(srv.Client())
 	client.SetGamelistURL(srv.URL)
 	client.SetLimiter(rate.NewLimiter(rate.Inf, 1))
-	tokens := session{Access: "test"}
+	tokens := session{Access: "fixture-bearer-5782"}
 	refs, err := client.lookupTrophySets(ctx, &tokens, []string{"CUSA00000_00"})
 	if err != nil {
 		t.Fatal(err)
@@ -158,5 +160,91 @@ func TestParseDurationMeasuredZeroAndSeconds(t *testing.T) {
 		if got == nil || *got != expected {
 			t.Errorf("incorrect duration for %q", input)
 		}
+	}
+}
+
+func TestPSNSecretsStayOffRedirectsAndResponses(t *testing.T) {
+	const access = "opaque-access-fixture-831"
+	const refresh = "opaque-refresh-fixture-928"
+	npsso := strings.Repeat("S", 64)
+	var redirected atomic.Int32
+	thirdParty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirected.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer thirdParty.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/authorize", "/token", "/redirect":
+			w.Header().Set("Location", thirdParty.URL+"/third-party?ref="+access)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			fmt.Fprint(w, refresh)
+		case "/echo":
+			// A successful payload can also accidentally reflect an auth value.
+			fmt.Fprintf(w, `{"profile":{"onlineId":"%s","npId":"account"}}`, r.URL.Query().Get("echo"))
+		case "/failure":
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, npsso+access+refresh)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	client := NewClient()
+	client.authURL, client.httpClient = srv.URL, srv.Client()
+	client.limiter = rate.NewLimiter(rate.Inf, 1)
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("unsafe response was accepted")
+		}
+		for _, secret := range []string{npsso, access, refresh} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatal("secret in error")
+			}
+		}
+	}
+	_, err := client.startSession(ctx, npsso)
+	check(err)
+	_, err = client.exchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}})
+	check(err)
+	tokens := session{Access: access, Refresh: refresh, secrets: []string{npsso}}
+	for _, path := range []string{"/redirect", "/failure", "/echo?echo=" + npsso, "/echo?echo=" + access, "/echo?echo=" + refresh} {
+		var result any
+		check(client.withSession(ctx, &tokens, func(ctx context.Context, bearer string) error {
+			return client.get(ctx, srv.URL+path, bearer, &result)
+		}))
+		if result != nil {
+			t.Fatal("unsafe response decoded")
+		}
+	}
+	if redirected.Load() != 0 {
+		t.Fatal("credential request followed a redirect")
+	}
+}
+
+func TestPSNRejectsInconsistentTrophyPagination(t *testing.T) {
+	for _, test := range []struct {
+		name, page string
+	}{
+		{"missing count", `{"trophySetVersion":"1","trophies":[]}`},
+		{"truncated result", `{"trophySetVersion":"1","totalItemCount":2,"trophies":[{"trophyId":0}]}`},
+		{"skipped offset", `{"trophySetVersion":"1","totalItemCount":2,"nextOffset":2,"trophies":[{"trophyId":0}]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, test.page)
+			}))
+			defer srv.Close()
+			c := NewClient()
+			c.SetGamelistURL(srv.URL)
+			c.SetLimiter(rate.NewLimiter(rate.Inf, 1))
+			if items, _, err := collectTrophyPages[psnTrophyDefinition](context.Background(), c,
+				&session{Access: "opaque-token-fixture"}, "/trophies", "trophy2"); err == nil || items != nil {
+				t.Fatal("inconsistent page accepted as a replacement")
+			}
+		})
 	}
 }
