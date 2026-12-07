@@ -40,22 +40,34 @@ func request(ctx context.Context, client *http.Client, method, endpoint, content
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := client.Do(req)
+	resp, code, err := send(client, req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		return 0, errors.New("Xbox service request unavailable")
+		return code, err
 	}
 	defer resp.Body.Close()
 	// OAuth polling uses HTTP 400 for pending consent. Decode only that
 	// endpoint's structured result. Never include provider text in an error.
 	if resp.StatusCode != 200 && !(endpoint == identityURL+"token" && resp.StatusCode == 400) {
+		if endpoint == identityURL+"devicecode" || endpoint == identityURL+"token" {
+			var payload struct {
+				Error string `json:"error"`
+			}
+			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			if json.Unmarshal(data, &payload) == nil {
+				switch payload.Error {
+				case "invalid_client", "invalid_scope", "unauthorized_client", "access_denied", "invalid_grant", "invalid_request", "expired_token", "temporarily_unavailable":
+					return resp.StatusCode, diagnostic(payload.Error)
+				}
+			}
+		}
 		return resp.StatusCode, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	if err != nil || len(data) > maxResponse || json.Unmarshal(data, dst) != nil {
-		return resp.StatusCode, errors.New("invalid provider response")
+	if err != nil {
+		return resp.StatusCode, classify(err, false)
+	}
+	if len(data) > maxResponse || json.Unmarshal(data, dst) != nil {
+		return resp.StatusCode, diagnostic("invalid_json_response")
 	}
 	return resp.StatusCode, nil
 }
@@ -80,7 +92,7 @@ func runAccess(ctx context.Context, client *http.Client, clientID string, showCo
 		form.Set("scope", "XboxLive.signin XboxLive.offline_access")
 	}
 	if code, err := request(ctx, client, "POST", identityURL+"devicecode", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &grant); err != nil {
-		report.failure("oauth", code)
+		report.failure("oauth", code, err)
 		return fmt.Errorf("device authorization: %w", err)
 	}
 	if grant.Code == "" || !userCodePattern.MatchString(grant.UserCode) || grant.Expires <= 0 || grant.Expires > 3600 || grant.Interval < 0 || grant.Interval > grant.Expires {
@@ -113,7 +125,7 @@ func runAccess(ctx context.Context, client *http.Client, clientID string, showCo
 		}
 		status, err := request(ctx, client, "POST", identityURL+"token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &result)
 		if err != nil {
-			report.failure("oauth", status)
+			report.failure("oauth", status, err)
 			return fmt.Errorf("Microsoft token exchange: %w", err)
 		}
 		if status == 200 && result.Access != "" && result.Error == "" {
@@ -127,7 +139,7 @@ func runAccess(ctx context.Context, client *http.Client, clientID string, showCo
 				}
 				code, e := request(ctx, client, "POST", identityURL+"token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &renewed)
 				if e != nil || code != 200 || renewed.Access == "" {
-					report.failure("refresh", code)
+					report.failure("refresh", code, e)
 					if renewed.Error == "invalid_grant" {
 						report.record("refresh", code, "DENIED", "grant refused")
 						return errors.New("refresh grant refused")
@@ -199,13 +211,13 @@ func verifyXboxProfile(ctx context.Context, client *http.Client, access string) 
 func verifyProfile(ctx context.Context, client *http.Client, access string, report Report) error {
 	user, code, err := exchange(ctx, client, "https://user.auth.xboxlive.com/user/authenticate", "http://auth.xboxlive.com", map[string]any{"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": "d=" + access})
 	if err != nil {
-		report.failure("user_token", code)
+		report.failure("user_token", code, err)
 		return fmt.Errorf("Xbox user token: %w", err)
 	}
 	report.record("user_token", code, "PASS", "token issued")
 	token, code, err := exchange(ctx, client, "https://xsts.auth.xboxlive.com/xsts/authorize", "http://xboxlive.com", map[string]any{"SandboxId": "RETAIL", "UserTokens": []string{user.Token}})
 	if err != nil {
-		report.failure("xsts", code)
+		report.failure("xsts", code, err)
 		return fmt.Errorf("retail XSTS: %w", err)
 	}
 	report.record("xsts", code, "PASS", "retail token issued")
@@ -229,7 +241,7 @@ func verifyProfile(ctx context.Context, client *http.Client, access string, repo
 	}
 	code, err = request(ctx, client, "GET", "https://profile.xboxlive.com/users/xuid("+account.XUID+")/profile/settings?settings=Gamertag,GameDisplayPicRaw,Gamerscore", "", nil, http.Header{"Authorization": {"XBL3.0 x=" + account.Hash + ";" + token.Token}, "X-Xbl-Contract-Version": {"3"}}, &profile)
 	if err != nil {
-		report.failure("identity", code)
+		report.failure("identity", code, err)
 		return fmt.Errorf("Xbox profile: %w", err)
 	}
 	if len(profile.Users) != 1 || profile.Users[0].ID != account.XUID {

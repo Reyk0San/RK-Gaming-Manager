@@ -10,11 +10,14 @@ import (
 )
 
 func newXboxAccessCheck() *cobra.Command {
-	var full bool
+	var full, diagnose bool
 	command := &cobra.Command{
 		Use: "xbox-access-check", Short: "Check Microsoft device authorization and retail Xbox profile access for your own client ID",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if diagnose {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(xboxnetwork.DiagnoseNetwork(cmd.Context()))
+			}
 			show := func(code string) error {
 				_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Open https://microsoft.com/devicelogin and enter %s to authorize this access check.\n", code)
 				return err
@@ -35,5 +38,7 @@ func newXboxAccessCheck() *cobra.Command {
 		},
 	}
 	command.Flags().BoolVar(&full, "full", false, "Probe delegated services and write an anonymized JSON report to stdout")
+	command.Flags().BoolVar(&diagnose, "diagnose-network", false, "Check DNS, TCP, TLS and Microsoft HTTP reachability without signing in")
+	command.MarkFlagsMutuallyExclusive("diagnose-network", "full")
 	return command
 }

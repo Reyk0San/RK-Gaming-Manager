@@ -49,21 +49,31 @@ Microsoft documents registration and device polling, including expiry and consen
 From the checked-out PR branch on a Docker build host, build for the architecture of the TrueNAS host. The image contains a static CLI and CA certificates and runs as an unprivileged user.
 
 ```sh
-docker build -f deploy/docker/Dockerfile.xbox-access-check \
-  --target qualifier -t rk-xbox-check:phase-b .
+git switch feature/xbox-network-integration
+git pull --ff-only origin feature/xbox-network-integration
+sudo docker build -f deploy/docker/Dockerfile.xbox-access-check \
+  --target qualifier -t rk-xbox-check:phase-b1 .
+umask 077
+sudo docker run --rm --read-only --log-driver none --cap-drop ALL \
+  --security-opt no-new-privileges rk-xbox-check:phase-b1 \
+  --diagnose-network > xbox-network.json
 ```
 
-If building elsewhere, transfer the image without a registry using `docker save -o rk-xbox-check.tar rk-xbox-check:phase-b` and `docker load -i rk-xbox-check.tar` on TrueNAS. In a private shell on the qualification host run:
+Read the JSON entries individually. The command can emit a complete report containing failed checks. Expect a populated trust store, DNS resolution and an HTTP response for each Microsoft endpoint. TCP and TLS probes connect directly to port 443. The two HTTPS probes use the qualifier's proxy-aware client and send HEAD requests. A network that requires a proxy can time out on both direct probes and still return HTTP 200 on the application route. A 405 also establishes HTTP reachability. Neither response grants Xbox access. Each network check has a five-second deadline inside a 35-second overall budget.
+
+Run the full check in a private terminal on Sanctuary using the owner's public application ID:
 
 ```sh
-export RK_XBOX_CLIENT_ID='<your-application-client-id>'
 umask 077
-docker run --name rk-xbox-qualification --rm --read-only \
-  --log-driver none --cap-drop ALL --security-opt no-new-privileges \
-  --env RK_XBOX_CLIENT_ID rk-xbox-check:phase-b --full > xbox-report.json
+printf 'RK public application (client) ID: '
+read -r RK_XBOX_CLIENT_ID
+sudo docker run --rm --read-only --log-driver none --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --env "RK_XBOX_CLIENT_ID=$RK_XBOX_CLIENT_ID" \
+  rk-xbox-check:phase-b1 --full > xbox-report.json
 ```
 
-Open the Microsoft device login page displayed on the terminal, enter the short-lived code, and approve your own application. Standard error carries the local sign-in prompt. Standard output contains the JSON report even when authentication fails. Keep the two streams separate and omit Docker's TTY flag. The command mounts no volumes, exposes no port, and requires no RK database, session cookie, Caddy route or Dockge project. Docker removes the container on exit. To interrupt a still-running check from another shell, run `docker rm -f rk-xbox-qualification`. Share only `xbox-report.json`.
+On an accepted device challenge, the CLI displays the Microsoft device login address and a short-lived user code in the private terminal. Complete consent and wait for the JSON report. After a transport failure the OAuth entry contains a local diagnostic and dependent services remain NOT TESTED. Share only the two JSON files. Keep stderr and terminal captures private and omit Docker's TTY flag. The command mounts no volumes and exposes no port.
 
 A host with a functioning Go module cache can also package the CLI without any package-manager network operations inside the build. On a trusted Linux build host with Go from go.mod, use the target architecture (here amd64):
 
@@ -72,7 +82,7 @@ xb_stage=$(mktemp -d)
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$xb_stage/nexctl" ./cmd/nexctl
 cp /etc/ssl/certs/ca-certificates.crt "$xb_stage/ca-certificates.crt"
 docker build -f deploy/docker/Dockerfile.xbox-access-check --target qualifier-prebuilt \
-  --build-context "binaries=$xb_stage" -t rk-xbox-check:phase-b .
+  --build-context "binaries=$xb_stage" -t rk-xbox-check:phase-b1 .
 rm "$xb_stage/nexctl" "$xb_stage/ca-certificates.crt"
 rmdir "$xb_stage"
 ```
@@ -99,3 +109,13 @@ Illustrative excerpt with synthetic outcomes:
 The host fetched the Alpine 3.24 APK index over HTTPS with HTTP 200. BuildKit failed on both main and community indexes in the production runtime build. An Alpine-only reproducer failed even with the host CA bundle on the default container network. On the host network, Alpine reported an untrusted server certificate with its stock trust store. With the host network **and** the host's trusted CA bundle mounted read-only, `apk update` downloaded both indexes successfully. The container used a proxy on the default network. These controls localize the failure to the Cloud container's outbound network path and TLS trust environment. The observations do not identify which upstream proxy issued the certificate. No change to production images, HTTPS or package repositories is required for qualification. The offline packaging target avoids Alpine installation and module downloads inside Docker.
 
 The separate source-only qualifier build reached Go module download, then the Cloud build network refused a connection to proxy.golang.org. Packaging the host-built static CLI with the prebuilt target succeeded. A local smoke run with no network or client ID returned an OAuth configuration error in JSON and left dependent services marked NOT TESTED.
+
+## Phase B.1 transport findings
+
+On Sanctuary, the owner obtained HTTP 200 on independent device-code POSTs with both the short and full scope sets and on the default Docker network with the full set. This verifies challenge acceptance for the owner’s registration. The original CLI discarded the underlying transport error before receiving an HTTP status. No category from that original run survives.
+
+In Cloud, inspecting the old scratch layout showed mode 0444 on the CA file **and on its implicit parent directories**, including /etc. UID 10001 could traverse none of them. The diagnostic failed to resolve DNS or load system roots. Running the same image as UID 0 loaded the roots. Both targets now place the bundle directly at /ca-certificates.crt and set SSL_CERT_FILE to that path. Docker can supply its normal /etc/resolv.conf and hosts files. With UID 10001 and a read-only filesystem, the fixed prebuilt image loaded the trust store, resolved DNS and received HTTP 200 from both Microsoft endpoints through the Cloud proxy. The old directory permissions explain the reproduced Cloud failure. Confirmation on Sanctuary requires rebuilding and running the commands above.
+
+The client uses the system trust pool, TLS 1.2 or newer, HTTP/2 negotiation, Go's environment proxy and redirect refusal. The report retains HTTP status when available. Diagnostic labels distinguish DNS, refused TCP, timeout, cancellation, missing roots, unknown authority, invalid certificates, failed TLS handshakes, proxy failures, refused redirects, HTTP framing errors and unclassified transport failures. Invalid JSON has its own diagnostic. Only recognized OAuth error codes are reported. URLs, proxy addresses, response bodies, raw errors and tokens are excluded.
+
+For the B.1 source-target check in Cloud, the online module download exceeded the build deadline. The same Dockerfile compiled successfully using an Alpine Go builder supplied with a local Go module mirror. The source-built image used Alpine's CA bundle and reported `tls_unknown_authority` for the Cloud proxy. The prebuilt target used the trusted Cloud host bundle and reached both endpoints through that proxy. Direct outbound HTTPS was unavailable in these tests. No Microsoft account or device authorization was used.

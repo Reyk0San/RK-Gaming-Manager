@@ -31,7 +31,7 @@ func (p *probes) get(name, endpoint, version string, dst any) bool {
 	}
 	code, err := request(p.ctx, p.client, "GET", endpoint, "", nil, headers, dst)
 	if err != nil {
-		p.report.failure(name, code)
+		p.report.failure(name, code, err)
 		p.stopped = code == 401 || code == 429
 		return false
 	}

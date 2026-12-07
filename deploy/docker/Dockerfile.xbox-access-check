@@ -7,16 +7,20 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/nexctl ./cmd/nexctl
 
 FROM scratch AS qualifier
-COPY --from=build --chmod=0444 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build --chmod=0444 /etc/ssl/certs/ca-certificates.crt /ca-certificates.crt
 COPY --from=build /out/nexctl /nexctl
+# Keep implicit scratch directories out of COPY --chmod (they need traversal).
+ENV SSL_CERT_FILE=/ca-certificates.crt
 USER 10001:10001
 ENTRYPOINT ["/nexctl", "xbox-access-check"]
 CMD ["--full"]
 
 # Offline packaging of the same CLI built on a trusted Linux build host.
 FROM scratch AS qualifier-prebuilt
-COPY --from=binaries --chmod=0444 /ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=binaries --chmod=0444 /ca-certificates.crt /ca-certificates.crt
 COPY --from=binaries --chmod=0555 /nexctl /nexctl
+# Keep implicit scratch directories out of COPY --chmod (they need traversal).
+ENV SSL_CERT_FILE=/ca-certificates.crt
 USER 10001:10001
 ENTRYPOINT ["/nexctl", "xbox-access-check"]
 CMD ["--full"]

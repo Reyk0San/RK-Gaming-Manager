@@ -2,7 +2,11 @@ package xboxnetwork
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -34,7 +38,7 @@ func (r Report) record(name string, code int, status, diagnostic string) {
 	}
 }
 
-func (r Report) failure(name string, code int) {
+func (r Report) failure(name string, code int, err error) {
 	status := "ERROR"
 	switch code {
 	case 401, 403:
@@ -44,7 +48,12 @@ func (r Report) failure(name string, code int) {
 	case 429:
 		status = "RATE LIMITED"
 	}
-	r.record(name, code, status, "request failed or response invalid")
+	detail := "request failed or response invalid"
+	var d diagnostic
+	if errors.As(err, &d) {
+		detail = d.Error()
+	}
+	r.record(name, code, status, detail)
 }
 
 func Qualify(ctx context.Context, id string, show func(string) error) (Report, error) {
@@ -56,5 +65,19 @@ func Qualify(ctx context.Context, id string, show func(string) error) (Report, e
 }
 
 func secureClient() *http.Client {
-	return &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+			if resp.StatusCode != http.StatusOK {
+				return proxyStatus(resp.StatusCode)
+			}
+			return nil
+		},
+	}
+	return &http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
