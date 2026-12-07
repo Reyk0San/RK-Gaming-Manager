@@ -1,0 +1,22 @@
+FROM docker.io/library/golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=secret,id=build_ca,target=/run/secrets/build_ca \
+    if [ -f /run/secrets/build_ca ]; then export SSL_CERT_FILE=/run/secrets/build_ca; fi && go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/nexctl ./cmd/nexctl
+
+FROM scratch AS qualifier
+COPY --from=build --chmod=0444 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/nexctl /nexctl
+USER 10001:10001
+ENTRYPOINT ["/nexctl", "xbox-access-check"]
+CMD ["--full"]
+
+# Offline packaging of the same CLI built on a trusted Linux build host.
+FROM scratch AS qualifier-prebuilt
+COPY --from=binaries --chmod=0444 /ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=binaries --chmod=0555 /nexctl /nexctl
+USER 10001:10001
+ENTRYPOINT ["/nexctl", "xbox-access-check"]
+CMD ["--full"]

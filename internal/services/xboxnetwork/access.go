@@ -24,8 +24,7 @@ var numericClaim = regexp.MustCompile("^[0-9]{1,20}$")
 // CheckProfileAccess verifies the configured client's delegated retail profile
 // access. The caller displays the short-lived user code in the local terminal.
 func CheckProfileAccess(ctx context.Context, clientID string, showCode func(string) error) error {
-	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return checkProfileAccess(ctx, client, clientID, showCode)
+	return checkProfileAccess(ctx, secureClient(), clientID, showCode)
 }
 
 func request(ctx context.Context, client *http.Client, method, endpoint, contentType string, body io.Reader, headers http.Header, dst any) (int, error) {
@@ -62,7 +61,12 @@ func request(ctx context.Context, client *http.Client, method, endpoint, content
 }
 
 func checkProfileAccess(ctx context.Context, client *http.Client, clientID string, showCode func(string) error) error {
+	return runAccess(ctx, client, clientID, showCode, nil)
+}
+
+func runAccess(ctx context.Context, client *http.Client, clientID string, showCode func(string) error, report Report) error {
 	if !clientIDPattern.MatchString(clientID) {
+		report.record("oauth", 0, "ERROR", "invalid client configuration")
 		return errors.New("set the client ID of your own Microsoft public client application")
 	}
 	var grant struct {
@@ -72,10 +76,15 @@ func checkProfileAccess(ctx context.Context, client *http.Client, clientID strin
 		Interval int    `json:"interval"`
 	}
 	form := url.Values{"client_id": {clientID}, "scope": {"XboxLive.signin"}}
-	if _, err := request(ctx, client, "POST", identityURL+"devicecode", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &grant); err != nil {
+	if report != nil {
+		form.Set("scope", "XboxLive.signin XboxLive.offline_access")
+	}
+	if code, err := request(ctx, client, "POST", identityURL+"devicecode", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &grant); err != nil {
+		report.failure("oauth", code)
 		return fmt.Errorf("device authorization: %w", err)
 	}
 	if grant.Code == "" || !userCodePattern.MatchString(grant.UserCode) || grant.Expires <= 0 || grant.Expires > 3600 || grant.Interval < 0 || grant.Interval > grant.Expires {
+		report.record("oauth", 200, "ERROR", "invalid device challenge")
 		return errors.New("invalid device challenge")
 	}
 	if err := showCode(grant.UserCode); err != nil {
@@ -88,24 +97,57 @@ func checkProfileAccess(ctx context.Context, client *http.Client, clientID strin
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(grant.Expires)*time.Second)
 	defer cancel()
 	form = url.Values{"client_id": {clientID}, "device_code": {grant.Code}, "grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}}
-	for {
+	for attempt := 0; attempt < 120; attempt++ {
 		timer := time.NewTimer(time.Duration(interval) * time.Second)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			report.record("oauth", 0, "ERROR", "cancelled or expired")
 			return ctx.Err()
 		case <-timer.C:
 		}
 		var result struct {
-			Access string `json:"access_token"`
-			Error  string `json:"error"`
+			Access  string `json:"access_token"`
+			Error   string `json:"error"`
+			Refresh string `json:"refresh_token"`
 		}
 		status, err := request(ctx, client, "POST", identityURL+"token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &result)
 		if err != nil {
+			report.failure("oauth", status)
 			return fmt.Errorf("Microsoft token exchange: %w", err)
 		}
 		if status == 200 && result.Access != "" && result.Error == "" {
-			return verifyXboxProfile(ctx, client, result.Access)
+			report.record("oauth", status, "PASS", "consent completed")
+			if report != nil && result.Refresh != "" {
+				form := url.Values{"client_id": {clientID}, "grant_type": {"refresh_token"}, "refresh_token": {result.Refresh}}
+				var renewed struct {
+					Access  string `json:"access_token"`
+					Refresh string `json:"refresh_token"`
+					Error   string `json:"error"`
+				}
+				code, e := request(ctx, client, "POST", identityURL+"token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &renewed)
+				if e != nil || code != 200 || renewed.Access == "" {
+					report.failure("refresh", code)
+					if renewed.Error == "invalid_grant" {
+						report.record("refresh", code, "DENIED", "grant refused")
+						return errors.New("refresh grant refused")
+					}
+					if code == 429 || code == 401 || code == 403 {
+						return errors.New("refresh request stopped")
+					}
+				} else {
+					result.Access = renewed.Access
+					report.record("refresh", code, "PASS", "new access token received")
+					if renewed.Refresh != "" && renewed.Refresh != result.Refresh {
+						report.record("rotation", code, "PASS", "replacement observed")
+					} else {
+						report.record("rotation", code, "PARTIAL", "no distinct replacement observed")
+					}
+				}
+			} else if report != nil {
+				report.record("refresh", status, "UNAVAILABLE", "no refresh token issued")
+			}
+			return verifyProfile(ctx, client, result.Access, report)
 		}
 		switch result.Error {
 		case "authorization_pending":
@@ -113,9 +155,19 @@ func checkProfileAccess(ctx context.Context, client *http.Client, clientID strin
 		case "slow_down":
 			interval += 5
 		default:
+			switch result.Error {
+			case "authorization_declined", "access_denied", "invalid_grant":
+				report.record("oauth", status, "DENIED", "consent or grant refused")
+			case "invalid_scope", "unauthorized_client":
+				report.record("oauth", status, "UNAVAILABLE", "scope or client flow unavailable")
+			default:
+				report.record("oauth", status, "ERROR", "device grant failed or expired")
+			}
 			return errors.New("Microsoft authorization expired or was refused")
 		}
 	}
+	report.record("oauth", 0, "PARTIAL", "polling limit reached")
+	return errors.New("device polling limit reached")
 }
 
 type xboxToken struct {
@@ -128,28 +180,36 @@ type xboxToken struct {
 	}
 }
 
-func exchange(ctx context.Context, client *http.Client, endpoint, party string, properties map[string]any) (xboxToken, error) {
+func exchange(ctx context.Context, client *http.Client, endpoint, party string, properties map[string]any) (xboxToken, int, error) {
 	var token xboxToken
 	body, err := json.Marshal(map[string]any{"Properties": properties, "RelyingParty": party, "TokenType": "JWT"})
 	if err != nil {
-		return token, errors.New("invalid Xbox token request")
+		return token, 0, errors.New("invalid Xbox token request")
 	}
-	_, err = request(ctx, client, "POST", endpoint, "application/json", bytes.NewReader(body), http.Header{"X-Xbl-Contract-Version": {"1"}}, &token)
+	code, err := request(ctx, client, "POST", endpoint, "application/json", bytes.NewReader(body), http.Header{"X-Xbl-Contract-Version": {"1"}}, &token)
 	if err == nil && token.Token == "" {
 		err = errors.New("missing Xbox token")
 	}
-	return token, err
+	return token, code, err
 }
 
 func verifyXboxProfile(ctx context.Context, client *http.Client, access string) error {
-	user, err := exchange(ctx, client, "https://user.auth.xboxlive.com/user/authenticate", "http://auth.xboxlive.com", map[string]any{"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": "d=" + access})
+	return verifyProfile(ctx, client, access, nil)
+}
+func verifyProfile(ctx context.Context, client *http.Client, access string, report Report) error {
+	user, code, err := exchange(ctx, client, "https://user.auth.xboxlive.com/user/authenticate", "http://auth.xboxlive.com", map[string]any{"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": "d=" + access})
 	if err != nil {
+		report.failure("user_token", code)
 		return fmt.Errorf("Xbox user token: %w", err)
 	}
-	token, err := exchange(ctx, client, "https://xsts.auth.xboxlive.com/xsts/authorize", "http://xboxlive.com", map[string]any{"SandboxId": "RETAIL", "UserTokens": []string{user.Token}})
+	report.record("user_token", code, "PASS", "token issued")
+	token, code, err := exchange(ctx, client, "https://xsts.auth.xboxlive.com/xsts/authorize", "http://xboxlive.com", map[string]any{"SandboxId": "RETAIL", "UserTokens": []string{user.Token}})
 	if err != nil {
+		report.failure("xsts", code)
 		return fmt.Errorf("retail XSTS: %w", err)
 	}
+	report.record("xsts", code, "PASS", "retail token issued")
+	report.record("identity", code, "PARTIAL", "identity not confirmed")
 	if len(token.DisplayClaims.XUI) != 1 {
 		return errors.New("missing Xbox account claim")
 	}
@@ -157,15 +217,48 @@ func verifyXboxProfile(ctx context.Context, client *http.Client, access string) 
 	if !numericClaim.MatchString(account.Hash) || !numericClaim.MatchString(account.XUID) {
 		return errors.New("invalid or unavailable Xbox account identity")
 	}
-	var profile struct {
-		Users []struct{ ID string } `json:"profileUsers"`
+	if len(user.DisplayClaims.XUI) > 0 && (len(user.DisplayClaims.XUI) != 1 || user.DisplayClaims.XUI[0].Hash != account.Hash) {
+		report.record("identity", code, "ERROR", "inconsistent identity claims")
+		return errors.New("inconsistent Xbox identity claims")
 	}
-	_, err = request(ctx, client, "GET", "https://profile.xboxlive.com/users/xuid("+account.XUID+")/profile/settings?settings=Gamertag", "", nil, http.Header{"Authorization": {"XBL3.0 x=" + account.Hash + ";" + token.Token}, "X-Xbl-Contract-Version": {"3"}}, &profile)
+	var profile struct {
+		Users []struct {
+			ID       string
+			Settings []struct{ Id, Value string }
+		} `json:"profileUsers"`
+	}
+	code, err = request(ctx, client, "GET", "https://profile.xboxlive.com/users/xuid("+account.XUID+")/profile/settings?settings=Gamertag,GameDisplayPicRaw,Gamerscore", "", nil, http.Header{"Authorization": {"XBL3.0 x=" + account.Hash + ";" + token.Token}, "X-Xbl-Contract-Version": {"3"}}, &profile)
 	if err != nil {
+		report.failure("identity", code)
 		return fmt.Errorf("Xbox profile: %w", err)
 	}
 	if len(profile.Users) != 1 || profile.Users[0].ID != account.XUID {
+		report.record("identity", code, "ERROR", "profile identity mismatch")
 		return errors.New("Xbox profile did not match the authorized account")
+	}
+	report.record("identity", code, "PASS", "profile matches XSTS identity")
+	if report != nil {
+		for _, field := range []string{"gamertag", "avatar", "global_score"} {
+			report.record(field, code, "UNAVAILABLE", "setting absent")
+		}
+		for _, setting := range profile.Users[0].Settings {
+			switch setting.Id {
+			case "Gamertag":
+				if setting.Value != "" {
+					report.record("gamertag", code, "PASS", "present")
+				}
+			case "GameDisplayPicRaw":
+				if u, e := url.Parse(setting.Value); e == nil && u.Scheme == "https" && u.Host != "" {
+					report.record("avatar", code, "PASS", "HTTPS image reference present")
+				}
+			case "Gamerscore":
+				if numericClaim.MatchString(setting.Value) {
+					report.record("global_score", code, "PASS", "numeric score present")
+				}
+			}
+		}
+		probeTitles(ctx, client, report, account.XUID, "XBL3.0 x="+account.Hash+";"+token.Token)
+		return ctx.Err()
 	}
 	return nil
 }
