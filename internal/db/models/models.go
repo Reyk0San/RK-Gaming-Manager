@@ -94,8 +94,9 @@ type UserGame struct {
 }
 
 type UserGamePlatform struct {
-	OwnershipManual bool `bun:"ownership_manual" json:"-"`
-	bun.BaseModel   `bun:"table:user_game_platforms"`
+	PlayStationObservationHidden bool `bun:"playstation_observation_hidden,scanonly" json:"-"`
+	OwnershipManual              bool `bun:"ownership_manual" json:"-"`
+	bun.BaseModel                `bun:"table:user_game_platforms"`
 
 	ID                   string     `bun:"id,pk"                        json:"id"`
 	UserGameID           string     `bun:"user_game_id,notnull"         json:"user_game_id"`

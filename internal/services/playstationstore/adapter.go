@@ -24,17 +24,18 @@ func (a *Adapter) GetLibrary(ctx context.Context, batchSize int, onBatch func([]
 		mapped := make([]storefrontadapter.ExternalGameEntry, 0, len(entries))
 		for _, e := range entries {
 			mapped = append(mapped, storefrontadapter.ExternalGameEntry{
-				ExternalID:      e.ExternalID,
-				Title:           e.Title,
-				PlaytimeHours:   e.PlaytimeHours,
-				Platforms:       e.Platforms,
-				OwnershipStatus: e.OwnershipStatus,
-				IsSubscription:  e.IsSubscription,
+				ExternalID:          e.ExternalID,
+				Title:               e.Title,
+				PlaytimeHours:       e.PlaytimeHours,
+				Platforms:           e.Platforms,
+				OwnershipStatus:     e.OwnershipStatus,
+				IsSubscription:      e.IsSubscription,
+				PlayStationProgress: e.Progress,
 			})
 		}
 		return onBatch(mapped)
 	})
-	if errors.Is(err, ErrInvalidNPSSOToken) || errors.Is(err, ErrPSNGraphQLSchemaChanged) {
+	if errors.Is(err, ErrInvalidNPSSOToken) {
 		return fmt.Errorf("%w: %v", storefrontadapter.ErrCredentials, err)
 	}
 	return err

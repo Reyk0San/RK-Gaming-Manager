@@ -46,7 +46,9 @@ describe('PlaystationStoreConnectionCard', () => {
       expect(screen.getByRole('button', { name: 'Configure PSN' })).toBeInTheDocument();
       expect(screen.getByText('How do I get my NPSSO token?')).toBeInTheDocument();
       expect(
-        screen.getByText('Connect your PlayStation Network account to sync your game library'),
+        screen.getByText(
+          /Connect your PlayStation Network account to sync supported PS4 and PS5 games/,
+        ),
       ).toBeInTheDocument();
     });
   });

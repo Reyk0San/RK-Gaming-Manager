@@ -277,21 +277,53 @@ func (h *SyncHandler) persistStorefrontCredentials(ctx context.Context, userID, 
 		CreatedAt:             now,
 		UpdatedAt:             now,
 	}
-	_, err = h.db.NewInsert().Model(row).
-		On("CONFLICT (user_id, storefront) DO UPDATE SET storefront_credentials = EXCLUDED.storefront_credentials, credentials_error = false, updated_at = EXCLUDED.updated_at").
-		Exec(ctx)
-	return err
+	return h.changeStorefrontCredentials(ctx, userID, sf, func(db bun.IDB) error {
+		_, err := db.NewInsert().Model(row).
+			On("CONFLICT (user_id, storefront) DO UPDATE SET storefront_credentials = EXCLUDED.storefront_credentials, credentials_error = false, updated_at = EXCLUDED.updated_at").
+			Exec(ctx)
+		return err
+	})
 }
 
 // clearStorefrontCredentials nulls out the stored credentials for a storefront.
 // It is idempotent: clearing an absent or already-disconnected storefront is a
 // no-op that returns no error.
 func (h *SyncHandler) clearStorefrontCredentials(ctx context.Context, userID, sf string) error {
-	_, err := h.db.NewRaw(
-		`UPDATE user_sync_configs SET storefront_credentials = NULL, updated_at = now() WHERE user_id = ? AND storefront = ?`,
-		userID, sf,
-	).Exec(ctx)
-	return err
+	return h.changeStorefrontCredentials(ctx, userID, sf, func(db bun.IDB) error {
+		_, err := db.NewRaw(
+			`UPDATE user_sync_configs SET storefront_credentials = NULL, updated_at = now() WHERE user_id = ? AND storefront = ?`,
+			userID, sf,
+		).Exec(ctx)
+		return err
+	})
+}
+
+// Keep historical observations, but remove their automatic projection on a PSN
+// connection change. Acquire locks the parent game before the connection, so
+// take locks in that same order to serialize with manual edits and sync.
+func (h *SyncHandler) changeStorefrontCredentials(ctx context.Context, userID, storefront string, change func(bun.IDB) error) error {
+	if storefront != "playstation-store" {
+		return change(h.db)
+	}
+	return h.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		var locked []string
+		if err := tx.NewRaw(`SELECT ug.id FROM user_games ug WHERE ug.user_id=?
+			AND EXISTS (SELECT 1 FROM user_game_platforms p WHERE p.user_game_id=ug.id AND p.storefront='playstation-store')
+			ORDER BY ug.id FOR UPDATE`, userID).Scan(ctx, &locked); err != nil {
+			return err
+		}
+		if err := change(tx); err != nil {
+			return err
+		}
+		_, err := tx.NewRaw(`UPDATE user_game_platforms p SET hours_played=m.hours_played,
+			achievements_unlocked=m.achievements_unlocked, achievements_total=m.achievements_total
+			FROM user_games ug JOIN user_game_platforms target ON target.user_game_id=ug.id
+			JOIN progress_observations o ON o.user_game_platform_id=target.id
+			LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id=target.id
+			WHERE p.id=target.id AND ug.user_id=? AND target.storefront='playstation-store'
+			AND o.source_account_id IS NOT NULL`, userID).Exec(ctx)
+		return err
+	})
 }
 
 // disconnectStorefront is the shared handler body for the simple
@@ -711,16 +743,17 @@ func (h *SyncHandler) HandlePlaystationStoreConnect(c *echo.Context) error {
 	}
 
 	info, err := h.playstationStoreClient.GetAccountInfo(c.Request().Context(), req.NpssoToken)
-	if err != nil {
+	if errors.Is(err, ErrInvalidNPSSOToken) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid_npsso_token")
 	}
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, "PlayStation Network is temporarily unavailable")
+	}
 
-	// Store only what is read back: the token (sync adapter factory) and the
-	// online ID (status handler). Legacy rows may carry extra fields
-	// (account_id, region, is_verified, token_expired_at); decoders ignore them.
 	creds := map[string]any{
 		"npsso_token": req.NpssoToken,
 		"online_id":   info.OnlineID,
+		"account_id":  info.AccountID,
 	}
 	if err := h.persistStorefrontCredentials(context.Background(), userID, "playstation-store", creds); err != nil {
 		slog.ErrorContext(c.Request().Context(), "psn: persist storefront credentials failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))

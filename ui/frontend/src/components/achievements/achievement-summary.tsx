@@ -1,9 +1,12 @@
+import type { AchievementCategoryCount } from './types';
 import { Progress } from '@/components/ui/progress';
 
 interface AchievementSummaryProps {
   unlocked: number;
   total: number;
   syncedAt?: string | null;
+  counts?: AchievementCategoryCount[];
+  officialPercent?: number | null;
   formatDateTime: (date: string) => string;
 }
 
@@ -11,6 +14,8 @@ export function AchievementSummary({
   unlocked,
   total,
   syncedAt,
+  counts,
+  officialPercent,
   formatDateTime,
 }: AchievementSummaryProps) {
   const progress = total > 0 ? (unlocked / total) * 100 : null;
@@ -33,7 +38,9 @@ export function AchievementSummary({
       {progress !== null && (
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2 text-sm">
-            <span className="text-muted-foreground">Completion</span>
+            <span className="text-muted-foreground">
+              {counts ? 'Trophies unlocked' : 'Completion'}
+            </span>
             <span className="font-semibold tabular-nums">{progress.toFixed(1)}%</span>
           </div>
           <Progress
@@ -43,6 +50,26 @@ export function AchievementSummary({
             getValueLabel={() => `${progress.toFixed(1)}%`}
           />
         </div>
+      )}
+      {officialPercent != null && (
+        <p className="text-sm text-muted-foreground">
+          Official PSN progress <strong className="text-foreground">{officialPercent}%</strong>
+        </p>
+      )}
+      {counts && (
+        <dl
+          aria-label="Trophy counts by category"
+          className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+        >
+          {counts.map(({ category, unlocked, total }) => (
+            <div key={category} className="rounded-md border bg-background/50 px-3 py-2">
+              <dt className="text-xs capitalize text-muted-foreground">{category}</dt>
+              <dd className="text-sm font-semibold tabular-nums">
+                {unlocked} / {total}
+              </dd>
+            </div>
+          ))}
+        </dl>
       )}
       {syncedAt && (
         <p className="text-xs text-muted-foreground">

@@ -18,11 +18,11 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 		var credentials *string
 		if err := tx.NewRaw(`SELECT c.storefront_credentials FROM user_sync_configs c
             JOIN user_games ug ON ug.user_id=c.user_id JOIN user_game_platforms p ON p.user_game_id=ug.id
-            WHERE p.id=? AND c.storefront='steam' FOR SHARE OF c`, id).Scan(ctx, &credentials); err != nil {
+            WHERE p.id=? AND c.storefront=p.storefront FOR SHARE OF c`, id).Scan(ctx, &credentials); err != nil {
 			return err
 		}
 		if steamprogress.CredentialTag(credentials) != *in.SourceCredentialTag {
-			return fmt.Errorf("Steam account changed: %w", ErrValidation)
+			return fmt.Errorf("sync account changed: %w", ErrValidation)
 		}
 	}
 	if err := validateProgress(in); err != nil {
@@ -45,6 +45,12 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 		if !owned {
 			return ErrNotFound
 		}
+	}
+	// A PSN library entry without a measured duration is still valid ownership
+	// data. Do not advance playtime provenance for an absent measurement.
+	if in.SyncFromSource && in.Storefront != nil && *in.Storefront == "playstation-store" &&
+		in.HoursPlayed == nil && in.AchievementsUnlocked == nil && in.AchievementsTotal == nil && in.Progress == nil {
+		return nil
 	}
 	restoring := in.Progress != nil
 	if restoring {
@@ -145,10 +151,15 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
         hours_played = COALESCE(m.hours_played, o.hours_played),
         achievements_unlocked = COALESCE(m.achievements_unlocked, o.achievements_unlocked),
         achievements_total = COALESCE(m.achievements_total, o.achievements_total)
-        FROM (SELECT ?::text AS id) k
-        LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id = k.id
-        LEFT JOIN progress_observations o ON o.user_game_platform_id = k.id
-        WHERE p.id = k.id`, id).Exec(ctx)
+        FROM user_game_platforms target
+        LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id = target.id
+        LEFT JOIN progress_observations o ON o.user_game_platform_id = target.id
+          AND (target.storefront IS DISTINCT FROM 'playstation-store' OR o.source_account_id IS NULL OR EXISTS (
+            SELECT 1 FROM user_games ug JOIN user_sync_configs cfg ON cfg.user_id=ug.user_id AND cfg.storefront='playstation-store'
+            WHERE ug.id=target.user_game_id
+              AND encode(sha256(convert_to(cfg.storefront_credentials, 'UTF8')), 'hex')=o.source_account_id
+          ))
+        WHERE p.id = target.id AND target.id = ?`, id).Exec(ctx)
 	return err
 }
 

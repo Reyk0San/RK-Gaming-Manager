@@ -19,16 +19,22 @@ export function PlatformPlaytime({
   const manual = platform.playtime?.manual_hours;
   const observed = platform.playtime?.observed_hours;
   const observedAt = platform.playtime?.observed_at;
-  const source =
-    platform.storefront_details?.display_name ??
-    (platform.storefront === 'steam' ? 'Steam' : platform.storefront);
+  const isPlayStation = platform.storefront === 'playstation-store';
+  const source = isPlayStation
+    ? 'PlayStation Network'
+    : (platform.storefront_details?.display_name ??
+      (platform.storefront === 'steam' ? 'Steam' : platform.storefront));
+  const unknown =
+    isPlayStation && manual == null && observed == null && platform.hours_played === 0;
 
   return (
     <div className="space-y-2 text-sm">
       <dl className="space-y-1">
         <div className="flex flex-wrap justify-between gap-x-3">
           <dt>Effective playtime</dt>
-          <dd className="font-medium">{formatHoursPlayed(platform.hours_played)}</dd>
+          <dd className="font-medium">
+            {unknown ? 'Unavailable' : formatHoursPlayed(platform.hours_played)}
+          </dd>
         </div>
         <div className="flex flex-wrap justify-between gap-x-3">
           <dt>Active source</dt>

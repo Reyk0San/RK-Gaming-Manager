@@ -301,6 +301,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault:         {MaxWorkers: cfg.WorkerCount},
 			tasks.QueueMetadataRefresh: {MaxWorkers: cfg.MetadataRefreshWorkers},
+			tasks.QueuePlayStationSync: {MaxWorkers: 1},
 		},
 		PeriodicJobs: scheduler.BuildPeriodicJobs(cfg, staleThreshold),
 		Middleware: []rivertype.Middleware{
@@ -419,6 +420,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 				Queues: map[string]river.QueueConfig{
 					river.QueueDefault:         {MaxWorkers: cfg.WorkerCount},
 					tasks.QueueMetadataRefresh: {MaxWorkers: cfg.MetadataRefreshWorkers},
+					tasks.QueuePlayStationSync: {MaxWorkers: 1},
 				},
 				PeriodicJobs: scheduler.BuildPeriodicJobs(cfg, staleThreshold),
 				Middleware: []rivertype.Middleware{
