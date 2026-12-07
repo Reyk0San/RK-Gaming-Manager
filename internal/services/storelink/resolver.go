@@ -6,6 +6,7 @@ package storelink
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -133,14 +134,16 @@ type psnConceptResolver struct {
 	client  PSNConceptClient
 	npsso   string
 	once    sync.Once
-	token   string
+	resolve func(context.Context, string) (string, error)
 	authErr error
 }
 
-// PSNConceptClient is satisfied by *psn.Client.
+// ErrPSNSession identifies failure to open the one session for a link group.
+var ErrPSNSession = errors.New("PlayStation store link session unavailable")
+
+// PSNConceptClient is satisfied by the PlayStation Store client.
 type PSNConceptClient interface {
-	Authenticate(ctx context.Context, npsso string) (string, error)
-	ResolveConceptID(ctx context.Context, accessToken, titleID string) (string, error)
+	ConceptSession(ctx context.Context, npsso string) (func(context.Context, string) (string, error), error)
 }
 
 func NewPSNResolver(client PSNConceptClient, npsso string) Resolver {
@@ -148,9 +151,9 @@ func NewPSNResolver(client PSNConceptClient, npsso string) Resolver {
 }
 
 func (p *psnConceptResolver) Resolve(ctx context.Context, externalID string, _ map[string]string) (string, error) {
-	p.once.Do(func() { p.token, p.authErr = p.client.Authenticate(ctx, p.npsso) })
+	p.once.Do(func() { p.resolve, p.authErr = p.client.ConceptSession(ctx, p.npsso) })
 	if p.authErr != nil {
-		return "", p.authErr
+		return "", fmt.Errorf("%w: %w", ErrPSNSession, p.authErr)
 	}
-	return p.client.ResolveConceptID(ctx, p.token, externalID)
+	return p.resolve(ctx, externalID)
 }

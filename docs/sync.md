@@ -394,12 +394,13 @@ All adapters implement the same interface. The differences below are the only pl
 
 ### PSN
 
-- **Auth:** NPSSO token exchanged for an access token; token expiry is detected and surfaced as a credential error
-- **Library fetch:** Paginated API; the adapter re-chunks pages into batches of ≤10 for the callback
-- **Rate limiting:** No published hard limit; the adapter applies a conservative request delay between pages
-- **Platforms:** Derived from the `category` field in the API response — `ps4_game` maps to `playstation-4`, `ps5_native_game` maps to `playstation-5`. PSN creates one ExternalGame row per title ID, so the PS4 and PS5 versions of the same game appear as two separate ExternalGame rows, each with their own platform and playtime
-- **Playtime:** Provided per title ID as an ISO 8601 duration string, parsed to hours
-- **Store link:** `store_link` is a store concept ID; enrichment resolves it from the title ID via the catalog API (`GET /api/catalog/v2/titles/{titleId}/concepts`) using the user's NPSSO. Titles with no resolvable concept stay null
+- **Authentication.** Sony exchanges the encrypted connection's NPSSO for an in-memory OAuth session. An HTTP 401 triggers one refresh and one request retry. Sign-in challenges or rejected credentials require reconnecting the account. Requests carrying credentials use a transport that never follows redirects.
+- **Library and playtime.** The purchased library controls ownership and excludes other platforms. Play history can enrich only an exact owned title and platform. PostgreSQL keeps the maximum observed duration via `GREATEST`. A later lower duration advances the observation date while keeping the maximum. A manual override of zero stays active until explicitly removed.
+- **Trophy mapping.** Discovery accepts up to five exact owned title IDs at a time. PS4 uses `trophy` and PS5 uses `trophy2`. When Sony omits the platform in discovery, the exact CUSA or PPSA title ID and its service identify the console. If the set's group catalogue reports a console, it must agree. Titles that Sony explicitly returns with no trophy mapping have unavailable progress. Play-only titles are excluded from import.
+- **Trophy observations.** The adapter loads definitions, earnings and groups by NPWR ID. It preserves Sony's official percentage, including zero, and suppresses details of locked hidden trophies. Each complete set is saved with its timestamp. An incomplete set leaves prior data in place, while valid sibling sets can still be saved.
+- **Outcomes.** An ownership or authentication failure fails the job. A successful ownership import with an incomplete trophy or playtime phase yields **Completed with issues** with a stage-specific message. A bounded retry honors HTTP `Retry-After` on OAuth and data calls. Longer cooldowns end that phase and start no automatic link refresh.
+- **Store links.** The link worker can take a completed sync's in-memory session once, within five minutes and for the same user and encrypted credential generation. Otherwise it opens one session per group. It stops on authentication failure or a rate limit and verifies the connection under a database lock before saving a link. The user can retry enrichment on a clean subsequent sync. A title with no concept keeps its link empty.
+- **Counters.** A detected title is a unique supported owned title ID in the provider library. Recent activity counts completed job items and lists added, already-in-library and skipped changes. Previously skipped PSN titles get one terminal job item with a reason and keep their skip setting. The Sync catalogue's **Matched** count reflects its current IGDB resolution and visibility rules across runs. See the [verification and rollback checklist](RK-GAMING-MANAGER.md#validation-des-corrections-playstation-sur-dockge).
 
 ### GOG
 

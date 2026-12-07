@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/drzero42/nexorious/internal/db/models"
 	"github.com/drzero42/nexorious/internal/services/playstationprogress"
+	"github.com/drzero42/nexorious/internal/services/playstationstore"
 	"github.com/drzero42/nexorious/internal/usergame"
 	"github.com/drzero42/nexorious/internal/worker/tasks"
 	"github.com/google/uuid"
@@ -225,5 +228,57 @@ func TestPlayStationDispatchAbortsAfterConnectionChange(t *testing.T) {
 				t.Fatalf("stale dispatch published changes: %s %v %v %d", status, available, credentialError, count)
 			}
 		})
+	}
+}
+
+func TestPlayStationPartialSyncCountsSkippedOnce(t *testing.T) {
+	truncateAllTables(t)
+	ctx := context.Background()
+	userID, configID, jobID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	insertTestUser(t, testDB, userID)
+	const store = "playstation-store"
+	for _, query := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO user_sync_configs(id,user_id,storefront,frequency,storefront_credentials) VALUES (?,?,'playstation-store','daily','encrypted')`, []any{configID, userID}},
+		{`INSERT INTO jobs(id,user_id,job_type,source,status,priority,total_items) VALUES (?,?,'sync','playstation-store','pending','low',0)`, []any{jobID, userID}},
+	} {
+		if _, err := testDB.NewRaw(query.sql, query.args...).Exec(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedExternalGameSL(t, userID, store, "PPSA00000_00", nil)
+	if _, err := testDB.NewRaw(`UPDATE external_games SET is_skipped=true WHERE user_id=?`, userID).Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+	adapter := psnConnectionChangeAdapter(func(publish func([]tasks.ExternalGameEntry) error) error {
+		entry := tasks.ExternalGameEntry{ExternalID: "PPSA00000_00", Title: "Skipped fixture", Platforms: []string{"playstation-5"}, OwnershipStatus: "owned"}
+		if err := publish([]tasks.ExternalGameEntry{entry, entry}); err != nil {
+			return err
+		}
+		return &playstationstore.SyncIssues{Trophies: true}
+	})
+	worker := tasks.DispatchSyncWorker{DB: testDB, Adapter: adapterFactory(adapter)}
+	if err := worker.Work(ctx, &river.Job[tasks.DispatchSyncArgs]{Args: tasks.DispatchSyncArgs{JobID: jobID, UserID: userID, Storefront: store}}); err != nil {
+		t.Fatal(err)
+	}
+	var job models.Job
+	if err := testDB.NewSelect().Model(&job).Where("id = ?", jobID).Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if job.Status != "completed" || job.TotalItems != 1 || job.ErrorMessage == nil || !strings.Contains(*job.ErrorMessage, "Trophies") {
+		t.Fatalf("partial run did not retain diagnostic and total: %+v", job)
+	}
+	var items []models.JobItem
+	if err := testDB.NewSelect().Model(&items).Where("job_id = ?", jobID).Scan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Status != "skipped" || items[0].ErrorMessage == nil {
+		t.Fatalf("missing skip outcome: %+v", items)
+	}
+	var changes int
+	if err := testDB.NewRaw(`SELECT count(*) FROM changes WHERE job_id=? AND change_type='skipped'`, jobID).Scan(ctx, &changes); err != nil || changes != 1 {
+		t.Fatalf("expected one skip change, got %d: %v", changes, err)
 	}
 }

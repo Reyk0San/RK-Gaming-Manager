@@ -235,9 +235,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 
 	epicClient := epicgamesstoresvc.NewClient(cfg.LegendaryWorkDir)
+	psnClient := playstationstoresvc.NewClient()
 	dispatchSyncWorker := &tasks.DispatchSyncWorker{
 		DB:      db,
-		Adapter: buildAdapterFactory(db, encrypter, epicClient),
+		Adapter: buildAdapterFactory(db, encrypter, epicClient, psnClient),
 	}
 	metaDispatchWorker := &tasks.MetadataRefreshDispatchWorker{
 		DB:         db,
@@ -250,7 +251,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	userGameWorker := &tasks.UserGameWorker{DB: db, IGDBClient: igdbClient}
 	importMatchWorker := &tasks.ImportMatchWorker{DB: db, IGDBClient: igdbClient}
 	storeLinkDispatchWorker := &tasks.StoreLinkRefreshDispatchWorker{DB: db}
-	storeLinkItemWorker := &tasks.StoreLinkRefreshItemWorker{DB: db, ResolverFor: buildStoreLinkResolverFactory(db, encrypter)}
+	storeLinkItemWorker := &tasks.StoreLinkRefreshItemWorker{DB: db, ResolverFor: buildStoreLinkResolverFactory(db, encrypter, psnClient)}
 
 	updateState := updatecheck.NewState()
 	updateClient := updatecheck.NewClient()
@@ -364,9 +365,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			}
 
 			newEpicClient := epicgamesstoresvc.NewClient(cfg.LegendaryWorkDir)
+			newPSNClient := playstationstoresvc.NewClient()
 			newDispatchSync := &tasks.DispatchSyncWorker{
 				DB:      newDB,
-				Adapter: buildAdapterFactory(newDB, encrypter, newEpicClient),
+				Adapter: buildAdapterFactory(newDB, encrypter, newEpicClient, newPSNClient),
 			}
 			newMetaDispatch := &tasks.MetadataRefreshDispatchWorker{
 				DB:         newDB,
@@ -379,7 +381,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			newUserGame := &tasks.UserGameWorker{DB: newDB, IGDBClient: igdbClient}
 			newImportMatch := &tasks.ImportMatchWorker{DB: newDB, IGDBClient: igdbClient}
 			newStoreLinkDispatch := &tasks.StoreLinkRefreshDispatchWorker{DB: newDB}
-			newStoreLinkItem := &tasks.StoreLinkRefreshItemWorker{DB: newDB, ResolverFor: buildStoreLinkResolverFactory(newDB, encrypter)}
+			newStoreLinkItem := &tasks.StoreLinkRefreshItemWorker{DB: newDB, ResolverFor: buildStoreLinkResolverFactory(newDB, encrypter, newPSNClient)}
 
 			newWorkers := river.NewWorkers()
 			river.AddWorker(newWorkers, &tasks.ImportItemWorker{DB: newDB, IGDBClient: igdbClient, StoragePath: cfg.StoragePath})
@@ -629,6 +631,7 @@ func buildAdapterFactory(
 	db *bun.DB,
 	encrypter *crypto.Encrypter,
 	epicClient *epicgamesstoresvc.Client,
+	psnClient *playstationstoresvc.Client,
 ) func(context.Context, string, models.UserSyncConfig) (tasks.StorefrontAdapter, error) {
 	return func(ctx context.Context, storefront string, cfg models.UserSyncConfig) (tasks.StorefrontAdapter, error) {
 		switch storefront {
@@ -665,7 +668,7 @@ func buildAdapterFactory(
 			if err := json.Unmarshal(plain, &creds); err != nil {
 				return nil, tasks.ErrCredentials
 			}
-			return playstationstoresvc.NewAdapter(playstationstoresvc.NewClient(), creds.NPSSOToken), nil
+			return playstationstoresvc.NewAdapter(psnClient.ForConnection(cfg.UserID, *cfg.StorefrontCredentials), creds.NPSSOToken), nil
 
 		case "gog":
 			if cfg.StorefrontCredentials == nil {
@@ -755,7 +758,7 @@ func buildAdapterFactory(
 // worker uses to build a per-storefront resolver. Steam/GOG/Epic resolution is
 // credential-free (public endpoints / a copied appid); only PSN needs the user's
 // decrypted NPSSO token.
-func buildStoreLinkResolverFactory(db *bun.DB, encrypter *crypto.Encrypter) func(context.Context, string, string) (storelink.Resolver, error) {
+func buildStoreLinkResolverFactory(db *bun.DB, encrypter *crypto.Encrypter, psnClient *playstationstoresvc.Client) func(context.Context, string, string) (storelink.Resolver, error) {
 	return func(ctx context.Context, storefront, userID string) (storelink.Resolver, error) {
 		switch storefront {
 		case "steam":
@@ -781,7 +784,7 @@ func buildStoreLinkResolverFactory(db *bun.DB, encrypter *crypto.Encrypter) func
 			if err := json.Unmarshal(plain, &creds); err != nil {
 				return nil, fmt.Errorf("parse psn creds: %w", err)
 			}
-			return storelink.NewPSNResolver(playstationstoresvc.NewClient(), creds.NPSSOToken), nil
+			return storelink.NewPSNResolver(psnClient.ForConnection(userID, encCreds), creds.NPSSOToken), nil
 		default:
 			return nil, fmt.Errorf("unknown storefront: %s", storefront)
 		}

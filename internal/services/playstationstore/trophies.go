@@ -3,6 +3,7 @@ package playstationstore
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -84,7 +85,35 @@ func collectTrophyPages[T any](ctx context.Context, c *Client, tokens *session, 
 	}
 }
 
+// One unsupported or unknown title can invalidate a bulk lookup. Retry only
+// these rejections individually, preserving discovered sets for other titles.
 func (c *Client) lookupTrophySets(ctx context.Context, tokens *session, ids []string) (map[string][]psnTrophySet, error) {
+	refs, err := c.requestTrophySets(ctx, tokens, ids)
+	if !errors.Is(err, responseStatus(http.StatusNotFound)) && !errors.Is(err, responseStatus(http.StatusBadRequest)) {
+		return refs, err
+	}
+	if len(ids) == 1 {
+		return nil, err
+	}
+	refs = make(map[string][]psnTrophySet)
+	var firstErr error
+	for _, id := range ids {
+		single, err := c.requestTrophySets(ctx, tokens, []string{id})
+		switch {
+		case err == nil:
+			if sets, ok := single[id]; ok {
+				refs[id] = sets
+			}
+		case errors.Is(err, ErrInvalidNPSSOToken), IsRateLimited(err), ctx.Err() != nil:
+			return refs, err
+		case firstErr == nil:
+			firstErr = err
+		}
+	}
+	return refs, firstErr
+}
+
+func (c *Client) requestTrophySets(ctx context.Context, tokens *session, ids []string) (map[string][]psnTrophySet, error) {
 	var body struct {
 		Titles []struct {
 			ID   string         `json:"npTitleId"`
@@ -98,14 +127,24 @@ func (c *Client) lookupTrophySets(ctx context.Context, tokens *session, ids []st
 	if err != nil {
 		return nil, err
 	}
+	if body.Titles == nil {
+		return nil, errors.New("PSN title discovery response has no titles field")
+	}
 	result := make(map[string][]psnTrophySet, len(body.Titles))
+	requested := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		requested[id] = true
+	}
 	for _, title := range body.Titles {
+		if _, exists := result[title.ID]; exists || !requested[title.ID] || title.Sets == nil {
+			return nil, errors.New("PSN title discovery has invalid or duplicate identifiers")
+		}
 		result[title.ID] = title.Sets
 	}
 	return result, nil
 }
 
-func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTrophySet) (playstationprogress.Set, error) {
+func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTrophySet, platform string) (playstationprogress.Set, error) {
 	const base = "/api/trophy/v1"
 	path := "/npCommunicationIds/" + url.PathEscape(set.ID) + "/trophyGroups"
 	definitions, version, err := collectTrophyPages[psnTrophyDefinition](ctx, c, tokens, base+path+"/all/trophies", set.Service)
@@ -116,12 +155,16 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 	if err != nil {
 		return playstationprogress.Set{}, err
 	}
+	if len(definitions) == 0 {
+		return playstationprogress.Set{}, errors.New("PSN trophy definitions unavailable")
+	}
 	if version != "" && earningsVersion != "" && version != earningsVersion {
 		return playstationprogress.Set{}, errors.New("PSN trophy set changed during sync")
 	}
 	var groups struct {
-		Items   []psnGroup `json:"trophyGroups"`
-		Version string     `json:"trophySetVersion"`
+		Items    []psnGroup `json:"trophyGroups"`
+		Version  string     `json:"trophySetVersion"`
+		Platform string     `json:"trophyTitlePlatform"`
 	}
 	err = c.withSession(ctx, tokens, func(ctx context.Context, access string) error {
 		return c.get(ctx, c.gamelistURL+base+path+"?npServiceName="+set.Service, access, &groups)
@@ -129,12 +172,15 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 	if err != nil {
 		return playstationprogress.Set{}, err
 	}
+	if groups.Platform != "" && !hasTrophyPlatform(groups.Platform, platform) {
+		return playstationprogress.Set{}, errors.New("PSN trophy group console differs from the owned title")
+	}
 	if len(groups.Items) == 0 || (version != "" && groups.Version != "" && version != groups.Version) {
 		return playstationprogress.Set{}, errors.New("PSN trophy groups unavailable")
 	}
 	byID := make(map[int]psnTrophyEarning, len(earnings))
 	for _, item := range earnings {
-		if item.ID == nil || item.Earned == nil || byID[*item.ID].ID != nil {
+		if item.ID == nil || byID[*item.ID].ID != nil || (item.Date != "" && (item.Earned == nil || !*item.Earned)) {
 			return playstationprogress.Set{}, errors.New("incomplete PSN trophy earning")
 		}
 		byID[*item.ID] = item
@@ -169,7 +215,7 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 			return playstationprogress.Set{}, errors.New("PSN trophy group missing")
 		}
 		trophy := playstationprogress.Trophy{ID: *def.ID, Group: def.Group, Category: def.Category,
-			Hidden: def.Hidden || earning.Hidden, Earned: *earning.Earned}
+			Hidden: def.Hidden || earning.Hidden, Earned: earning.Earned != nil && *earning.Earned}
 		if !trophy.Hidden || trophy.Earned {
 			trophy.Name, trophy.Description, trophy.Icon = def.Name, def.Detail, def.Icon
 			trophy.Rarity = earning.Rarity
@@ -178,9 +224,11 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 			}
 		}
 		if trophy.Earned && earning.Date != "" {
-			if date, err := time.Parse(time.RFC3339, earning.Date); err == nil {
-				trophy.EarnedAt = &date
+			date, err := time.Parse(time.RFC3339, earning.Date)
+			if err != nil {
+				return playstationprogress.Set{}, errors.New("invalid PSN trophy earning date")
 			}
+			trophy.EarnedAt = &date
 		}
 		counts[trophy.Category]++
 		result.Trophies = append(result.Trophies, trophy)
@@ -196,10 +244,16 @@ func (c *Client) fetchTrophySet(ctx context.Context, tokens *session, set psnTro
 	return result, nil
 }
 
-func (c *Client) trophySetsForGame(ctx context.Context, tokens *session, platform string, refs []psnTrophySet) ([]playstationprogress.Set, error) {
+func (c *Client) trophySetsForGame(ctx context.Context, tokens *session, titleID, platform string, refs []psnTrophySet) ([]playstationprogress.Set, error) {
 	platformName, service := "PS4", "trophy"
 	if platform == "playstation-5" {
 		platformName, service = "PS5", "trophy2"
+	}
+	// The title-specific response can omit trophyTitlePlatform. Require the
+	// exact purchased CUSA/PPSA identity and matching service in that case.
+	expectedPrefix := "CUSA"
+	if platformName == "PS5" {
+		expectedPrefix = "PPSA"
 	}
 	var result []playstationprogress.Set
 	var visible []psnTrophySet
@@ -208,11 +262,11 @@ func (c *Client) trophySetsForGame(ctx context.Context, tokens *session, platfor
 		if ref.ID == "" || ref.Service != service {
 			continue
 		}
-		matches := false
-		for _, name := range strings.Split(ref.Platforms, ",") {
-			matches = matches || strings.EqualFold(strings.TrimSpace(name), platformName)
-		}
-		if !matches {
+		if ref.Platforms != "" {
+			if !hasTrophyPlatform(ref.Platforms, platformName) {
+				continue
+			}
+		} else if !strings.HasPrefix(titleID, expectedPrefix) {
 			continue
 		}
 		if seen[ref.ID] {
@@ -226,12 +280,29 @@ func (c *Client) trophySetsForGame(ctx context.Context, tokens *session, platfor
 			visible = append(visible, ref)
 		}
 	}
-	for _, ref := range visible {
-		set, err := c.fetchTrophySet(ctx, tokens, ref)
-		if err != nil {
-			return result, err
-		}
-		result = append(result, set)
+	if len(seen) == 0 {
+		return nil, errors.New("PSN trophy discovery returned no compatible set")
 	}
-	return result, nil
+	var firstErr error
+	for _, ref := range visible {
+		set, err := c.fetchTrophySet(ctx, tokens, ref, platformName)
+		switch {
+		case err == nil:
+			result = append(result, set)
+		case ctx.Err() != nil, errors.Is(err, ErrInvalidNPSSOToken), IsRateLimited(err):
+			return result, err
+		case firstErr == nil:
+			firstErr = err
+		}
+	}
+	return result, firstErr
+}
+
+func hasTrophyPlatform(platforms, expected string) bool {
+	for _, name := range strings.Split(platforms, ",") {
+		if strings.EqualFold(strings.TrimSpace(name), expected) {
+			return true
+		}
+	}
+	return false
 }

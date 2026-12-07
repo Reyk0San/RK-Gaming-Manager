@@ -424,6 +424,8 @@ func TestGetLibrary_OwnedOnly_DropsPlayHistoryOnlyTitles(t *testing.T) {
 					},
 				},
 			})
+		case strings.HasSuffix(r.URL.Path, "/titles/trophyTitles"):
+			_, _ = w.Write([]byte(`{"titles":[{"npTitleId":"DL1","trophyTitles":[]}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

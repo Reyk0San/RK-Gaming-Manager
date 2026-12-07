@@ -50,9 +50,9 @@ func (c *Client) startSession(ctx context.Context, npsso string) (session, error
 		return session{}, errors.New("PSN authorization request failed")
 	}
 	req.AddCookie(&http.Cookie{Name: "npsso", Value: npsso})
-	resp, err := c.do(req)
+	resp, err := c.doWithRateLimit(req)
 	if err != nil {
-		return session{}, errors.New("PSN authorization unavailable")
+		return session{}, err
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -82,9 +82,9 @@ func (c *Client) exchange(ctx context.Context, values url.Values) (session, erro
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(oauthClientID, oauthClientSecret)
-	resp, err := c.do(req)
+	resp, err := c.doWithRateLimit(req)
 	if err != nil {
-		return session{}, errors.New("PSN token service unavailable")
+		return session{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {

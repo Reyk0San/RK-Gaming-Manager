@@ -19,6 +19,7 @@ type SyncCompletedPayload struct {
 type SyncCompletedWithErrorsPayload struct {
 	Storefront string `json:"storefront"`
 	Failed     int    `json:"failed"`
+	Detail     string `json:"detail,omitempty"`
 	JobID      string `json:"job_id"`
 }
 

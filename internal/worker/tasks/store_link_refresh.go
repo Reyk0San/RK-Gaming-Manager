@@ -17,6 +17,9 @@ import (
 	"github.com/drzero42/nexorious/internal/db/models"
 	"github.com/drzero42/nexorious/internal/logging"
 	"github.com/drzero42/nexorious/internal/notify"
+	"github.com/drzero42/nexorious/internal/services/playstationprogress"
+	"github.com/drzero42/nexorious/internal/services/playstationstore"
+	"github.com/drzero42/nexorious/internal/services/steamprogress"
 	"github.com/drzero42/nexorious/internal/services/storelink"
 )
 
@@ -285,9 +288,23 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 		return nil
 	}
 
+	var cfg models.UserSyncConfig
+	if meta.Storefront == "playstation-store" {
+		if err := w.DB.NewSelect().Model(&cfg).Column("id", "storefront_credentials").
+			Where("user_id = ? AND storefront = ?", item.UserID, meta.Storefront).Scan(ctx); err != nil || cfg.StorefrontCredentials == nil {
+			markItemFailed(bookCtx, w.DB, &item, "PlayStation connection unavailable. Reconnect your PlayStation account and retry.", "store_link_refresh: markItemFailed")
+			finalized = true
+			return nil
+		}
+	}
+	connectionTag := steamprogress.CredentialTag(cfg.StorefrontCredentials)
 	resolver, err := w.ResolverFor(ctx, meta.Storefront, item.UserID)
 	if err != nil {
-		markItemFailed(bookCtx, w.DB, &item, fmt.Sprintf("resolver: %v", err), "store_link_refresh: markItemFailed")
+		message := "PlayStation connection unavailable. Reconnect your PlayStation account and retry."
+		if meta.Storefront != "playstation-store" {
+			message = fmt.Sprintf("resolver: %v", err)
+		}
+		markItemFailed(bookCtx, w.DB, &item, message, "store_link_refresh: markItemFailed")
 		finalized = true
 		return nil
 	}
@@ -322,15 +339,46 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 		}
 		link, rerr := resolver.Resolve(ctx, r.ExternalID, sm)
 		if rerr != nil {
+			var stopMessage string
+			switch {
+			case errors.Is(rerr, playstationstore.ErrInvalidNPSSOToken):
+				stopMessage = "PlayStation authentication failed. Reconnect your PlayStation account and retry."
+			case playstationstore.IsRateLimited(rerr):
+				stopMessage = "PlayStation rate limit reached. Retry the store link refresh later."
+			case errors.Is(rerr, storelink.ErrPSNSession):
+				stopMessage = "PlayStation store link session unavailable. Retry the store link refresh later."
+			}
+			if stopMessage != "" {
+				slog.WarnContext(ctx, "store_link_refresh: PlayStation group stopped", "reason", stopMessage)
+				markItemFailed(bookCtx, w.DB, &item, stopMessage, "store_link_refresh: markItemFailed")
+				finalized = true
+				return nil
+			}
 			slog.WarnContext(ctx, "store_link_refresh: resolve failed", logging.KeySource, meta.Storefront, "external_id", r.ExternalID, logging.KeyErr, rerr, logging.Cat(logging.CategoryExternalAPI))
 			continue
 		}
 		if link == "" {
 			continue
 		}
-		if _, e := w.DB.NewRaw(
-			`UPDATE external_games SET store_link = ?, updated_at = now() WHERE id = ?`, link, r.ID,
-		).Exec(bookCtx); e != nil {
+		updateLink := func(db bun.IDB) error {
+			_, err := db.NewRaw(
+				`UPDATE external_games SET store_link = ?, updated_at = now() WHERE id = ? AND user_id = ? AND storefront = ?`,
+				link, r.ID, item.UserID, meta.Storefront,
+			).Exec(bookCtx)
+			return err
+		}
+		if meta.Storefront == "playstation-store" {
+			if err := w.DB.RunInTx(bookCtx, nil, func(txCtx context.Context, tx bun.Tx) error {
+				if err := playstationprogress.LockConnection(txCtx, tx, item.UserID, cfg.ID, connectionTag); err != nil {
+					return err
+				}
+				return updateLink(tx)
+			}); err != nil {
+				markItemFailed(bookCtx, w.DB, &item, "PlayStation store link could not be saved. Retry with the current connection.", "store_link_refresh: markItemFailed")
+				finalized = true
+				return nil
+			}
+		} else if e := updateLink(w.DB); e != nil {
 			slog.WarnContext(ctx, "store_link_refresh: update store_link", logging.KeyErr, e, "id", r.ID, logging.Cat(logging.CategoryDB))
 		}
 	}

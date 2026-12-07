@@ -265,6 +265,66 @@ son mot de passe PostgreSQL et sa clé de chiffrement. Appliquer ensemble le
 Compose mis à jour et l’image qui prend en charge `DB_SSLMODE`. Valider la
 configuration sur une stack de test avant sa mise en service.
 
+## Validation des corrections PlayStation sur Dockge
+
+Garder le digest de l’image actuellement utilisée, le Compose Dockge, la clé de
+chiffrement et la configuration HTTPS. Tester l’image revue sur une copie de la
+stack. Ces corrections utilisent le schéma existant et conservent le volume
+PostgreSQL 18 et le stockage de l’application.
+
+Pour sauvegarder la base locale avant une mise à jour, se placer dans le dossier
+de la stack Dockge. Arrêter l’application pendant le dump pour figer la baseline.
+Protéger la sauvegarde et la copier hors de l’hôte. Pour une base externe,
+effectuer le dump sur le serveur externe avec les paramètres TLS habituels.
+
+```sh
+umask 077
+docker compose stop app
+docker compose exec -T db pg_dump -U rk -d rk -Fc > rk-pre-playstation.dump
+docker compose exec -T db pg_restore --list < rk-pre-playstation.dump > /dev/null
+```
+
+Après sauvegarde, renseigner le digest testé dans `RK_IMAGE` puis recréer le service
+`app` avec `docker compose up -d --no-deps app`. Accéder à la stack via HTTPS avec
+`RK_SESSION_COOKIE_SECURE=true`.
+
+- Synchroniser un compte PSN avec un titre PS4 et un titre PS5 dont les trophées
+  sont déjà visibles sur la console. Vérifier les succès débloqués, les trophées
+  verrouillés, les groupes DLC, le pourcentage officiel et les dates disponibles.
+- Vérifier les observations par plateforme. La requête suivante donne les
+  totaux sans retourner de contenu utilisateur ni d’identifiants. Préférer une
+  instance de qualification dédiée à un compte pour comparer ces totaux.
+
+```sql
+SELECT platform,
+       count(*) FILTER (WHERE playtime_seconds IS NOT NULL) AS with_playtime,
+       count(*) FILTER (WHERE trophies_at IS NOT NULL) AS with_trophy_timestamp,
+       count(*) FILTER (WHERE jsonb_array_length(sets) > 0) AS with_trophy_sets
+FROM playstation_progress_snapshots
+GROUP BY platform
+ORDER BY platform;
+```
+
+- Relancer la synchronisation, vérifier l’absence de doublon et comparer les
+  nombres de jeux terminés et ignorés. Relever les identifiants de titre des
+  écarts, sans exporter les jetons ni les en-têtes HTTP.
+- Vérifier le temps de jeu de Valhalla PS5, puis appliquer une surcharge manuelle
+  de zéro et tester le retour au suivi automatique. Vérifier aussi une
+  synchronisation Steam et une surcharge Steam existante.
+- Sur la stack de qualification, vérifier qu’une connexion PSN refusée affiche
+  un message de reconnexion et que le worker des liens s’arrête au premier
+  refus. Sur un compte distinct, vérifier que les trophées et les temps du
+  premier compte restent isolés.
+
+Pour revenir à la version précédente, remettre le digest enregistré dans
+`RK_IMAGE` et recréer le service `app` avec la même commande. Comme le schéma est
+identique, le rollback de l’image conserve les observations nouvelles. Si une
+restauration ponctuelle est nécessaire, restaurer le dump sur une base
+PostgreSQL 18 **vide et dédiée** via `pg_restore --exit-on-error`, y rebrancher
+une copie de l’application avec la clé d’origine, puis contrôler les données
+Steam et PlayStation et les surcharges avant de basculer la stack. Le dump
+représente les données au moment de la sauvegarde.
+
 ## Plan de développement et critères de passage
 
 | Lot              | Résultat attendu                                                                    | Validation avant activation                                                        |

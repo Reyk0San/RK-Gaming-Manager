@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 
 	"github.com/drzero42/nexorious/internal/services/storefrontadapter"
 )
@@ -38,5 +40,31 @@ func (a *Adapter) GetLibrary(ctx context.Context, batchSize int, onBatch func([]
 	if errors.Is(err, ErrInvalidNPSSOToken) {
 		return fmt.Errorf("%w: %v", storefrontadapter.ErrCredentials, err)
 	}
+	if IsRateLimited(err) {
+		return errors.New("PlayStation rate limit reached. Retry the sync later.")
+	}
 	return err
+}
+
+// SyncIssues reports optional phases that failed after ownership was retrieved.
+type SyncIssues struct {
+	Playtime, Trophies, RateLimited bool
+}
+
+func (i *SyncIssues) Error() string {
+	parts := []string{"PlayStation library synced with issues."}
+	if i.Playtime {
+		parts = append(parts, "Playtime could not be fully synchronized.")
+	}
+	if i.Trophies {
+		parts = append(parts, "Trophies could not be fully synchronized.")
+	}
+	if i.RateLimited {
+		parts = append(parts, "PlayStation rate limit reached.")
+	}
+	return strings.Join(append(parts, "Retry the sync later."), " ")
+}
+
+func IsRateLimited(err error) bool {
+	return errors.Is(err, responseStatus(http.StatusTooManyRequests))
 }
