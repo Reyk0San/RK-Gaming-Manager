@@ -39,6 +39,8 @@ type Client struct {
 	graphqlURL      string
 	graphqlPageSize int
 	limiter         *rate.Limiter
+	handoffs        *sessionHandoffs
+	scope           sessionScope
 	// authFn overrides authentication; used in tests only.
 	authFn func(ctx context.Context, npssoToken string) (string, error)
 }
@@ -56,7 +58,8 @@ func NewClient() *Client {
 		// 5 req/sec, matching internal/services/steam/client.go.
 		// docs/sync.md § PSN requires a conservative request delay
 		// between pages; PSN has no published rate ceiling.
-		limiter: rate.NewLimiter(rate.Every(200*time.Millisecond), 1),
+		limiter:  rate.NewLimiter(rate.Every(200*time.Millisecond), 1),
+		handoffs: &sessionHandoffs{entries: make(map[sessionScope]sessionHandoff)},
 	}
 }
 
@@ -260,12 +263,6 @@ func applyPlaytimeToOwned(owned, played map[string]ExternalGameEntry) []External
 	return all
 }
 
-// Authenticate exchanges an NPSSO token for a PSN access token.
-func (c *Client) Authenticate(ctx context.Context, npssoToken string) (string, error) {
-	tokens, err := c.startSession(ctx, npssoToken)
-	return tokens.Access, err
-}
-
 type conceptSummary struct {
 	ID json.Number `json:"id"`
 }
@@ -303,6 +300,7 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 		return err
 	}
 
+	var issues SyncIssues
 	var purchased, played map[string]ExternalGameEntry
 	if err := c.withSession(ctx, &tokens, func(ctx context.Context, access string) error {
 		purchased, err = c.fetchPurchasedGames(ctx, access)
@@ -318,6 +316,8 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 			return err
 		}
 		// Ownership remains usable when history is unavailable.
+		issues.Playtime = true
+		issues.RateLimited = IsRateLimited(err)
 		slog.WarnContext(ctx, "PSN play history unavailable", "error", err)
 	}
 
@@ -328,7 +328,8 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 	// Only exact purchased title IDs are used for trophy lookup. A played or
 	// trophy-bearing title is never itself evidence of ownership.
 	slices.SortFunc(all, func(a, b ExternalGameEntry) int { return strings.Compare(a.ExternalID, b.ExternalID) })
-	trophiesLimited := false
+	trophiesLimited := issues.RateLimited
+	issues.Trophies = trophiesLimited && len(all) > 0
 	for i := 0; i < len(all); i += batchSize {
 		batch := all[i:min(i+batchSize, len(all))]
 		for j := 0; j < len(batch); j += 5 {
@@ -347,7 +348,9 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 					return err
 				}
 				if err != nil {
-					trophiesLimited = errors.Is(err, responseStatus(http.StatusTooManyRequests))
+					trophiesLimited = IsRateLimited(err)
+					issues.RateLimited = issues.RateLimited || trophiesLimited
+					issues.Trophies = true
 					slog.WarnContext(ctx, "PSN trophy title lookup incomplete", "error", err)
 				}
 			}
@@ -358,7 +361,7 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 					snapshot.PlaytimeAt = &observedAt
 				}
 				if !trophiesLimited && len(refs[entry.ExternalID]) > 0 {
-					sets, err := c.trophySetsForGame(ctx, &tokens, entry.Platforms[0], refs[entry.ExternalID])
+					sets, err := c.trophySetsForGame(ctx, &tokens, entry.ExternalID, entry.Platforms[0], refs[entry.ExternalID])
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -366,7 +369,9 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 						return err
 					}
 					if err != nil {
-						trophiesLimited = errors.Is(err, responseStatus(http.StatusTooManyRequests))
+						trophiesLimited = IsRateLimited(err)
+						issues.RateLimited = issues.RateLimited || trophiesLimited
+						issues.Trophies = true
 						slog.WarnContext(ctx, "PSN trophy snapshot incomplete", "error", err)
 					}
 					if sets != nil {
@@ -379,6 +384,12 @@ func (c *Client) GetLibrary(ctx context.Context, npssoToken string, batchSize in
 		if err := onBatch(batch); err != nil {
 			return err
 		}
+	}
+	if !issues.RateLimited {
+		c.offerConceptSession(tokens)
+	}
+	if issues.Playtime || issues.Trophies {
+		return &issues
 	}
 	return nil
 }

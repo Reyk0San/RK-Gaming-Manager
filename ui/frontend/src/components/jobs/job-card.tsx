@@ -55,7 +55,7 @@ export function JobCard({
           <CardContent className="flex items-center justify-between p-4">
             <div className="flex min-w-0 items-center gap-4">
               <Badge variant={getJobStatusVariant(job.status)}>
-                {getJobStatusLabel(job.status)}
+                {getJobStatusLabel(job.status, job.errorMessage)}
               </Badge>
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">
@@ -91,7 +91,7 @@ export function JobCard({
           </div>
           <Badge variant={getJobStatusVariant(job.status)}>
             {isJobInProgress(job) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-            {getJobStatusLabel(job.status)}
+            {getJobStatusLabel(job.status, job.errorMessage)}
           </Badge>
         </div>
       </CardHeader>

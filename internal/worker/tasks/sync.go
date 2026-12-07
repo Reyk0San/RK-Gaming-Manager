@@ -23,6 +23,7 @@ import (
 	"github.com/drzero42/nexorious/internal/services/matching"
 	"github.com/drzero42/nexorious/internal/services/platformresolution"
 	"github.com/drzero42/nexorious/internal/services/playstationprogress"
+	"github.com/drzero42/nexorious/internal/services/playstationstore"
 	"github.com/drzero42/nexorious/internal/services/steamprogress"
 	"github.com/drzero42/nexorious/internal/services/storefrontadapter"
 	"github.com/drzero42/nexorious/internal/usergame"
@@ -237,6 +238,8 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 	//    enqueue Stage 2 (IGDBMatch) per batch as each batch completes.
 	slog.InfoContext(ctx, "dispatch_sync: starting library fetch", logging.KeyUserID, p.UserID, logging.KeySource, p.Storefront)
 	totalProcessed := 0
+	var issues *playstationstore.SyncIssues
+	var issueMessage *string
 	if err := adapter.GetLibrary(ctx, 10, func(batch []ExternalGameEntry) error {
 		var batchItemIDs []string
 		skippedInBatch := 0
@@ -269,6 +272,20 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 				upsertPlatforms(ctx, db, egID, platforms, e.PlaytimeHours, e.AchievementsUnlocked, e.AchievementsTotal)
 				if isSkipped {
 					skippedInBatch++
+					if p.Storefront == "playstation-store" {
+						result, err := db.NewRaw(`
+                            INSERT INTO job_items (id, job_id, user_id, item_key, source_title, external_game_id, status, error_message, processed_at, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, 'skipped', 'Previously skipped in sync settings', now(), now())
+                            ON CONFLICT (job_id, item_key) DO NOTHING`,
+							uuid.NewString(), p.JobID, p.UserID, e.ExternalID, e.Title, egID,
+						).Exec(ctx)
+						if err != nil {
+							return err
+						}
+						if inserted, _ := result.RowsAffected(); inserted == 0 {
+							continue
+						}
+					}
 					slog.DebugContext(ctx, "dispatch_sync: game is user-skipped, not enqueuing for matching",
 						"external_id", e.ExternalID, "title", e.Title)
 					if _, err := db.NewRaw(
@@ -307,9 +324,13 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 			handleCredentialError(ctx, w.DB, p, cfg.CredentialsError, cfg.StorefrontCredentials)
 			return nil
 		}
-		slog.ErrorContext(ctx, "dispatch_sync: library fetch failed", logging.KeySource, p.Storefront, logging.KeyErr, err, logging.Cat(logging.CategoryExternalAPI))
-		failSyncJob(ctx, w.DB, p.JobID, err.Error())
-		return nil
+		if !errors.As(err, &issues) {
+			slog.ErrorContext(ctx, "dispatch_sync: library fetch failed", logging.KeySource, p.Storefront, logging.KeyErr, err, logging.Cat(logging.CategoryExternalAPI))
+			failSyncJob(ctx, w.DB, p.JobID, err.Error())
+			return nil
+		}
+		message := issues.Error()
+		issueMessage = &message
 	}
 
 	if err := withConnection(func(db bun.IDB) error {
@@ -369,7 +390,9 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 	//    the job when all items already drained during dispatch (including an
 	//    empty library), and lets per-item checks finalize it from here on.
 	if _, err := w.DB.NewRaw(
-		`UPDATE jobs SET dispatch_complete = true WHERE id = ?`, p.JobID,
+		`UPDATE jobs SET dispatch_complete = true, error_message = ?,
+          total_items = CASE WHEN source = 'playstation-store' THEN (SELECT COUNT(*) FROM job_items WHERE job_id = jobs.id) ELSE total_items END
+          WHERE id = ?`, issueMessage, p.JobID,
 	).Exec(context.Background()); err != nil {
 		// The gate write failed, so the gate stays closed and the completion
 		// check below would be a guaranteed no-op — skip it. The job stays in
@@ -377,6 +400,12 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 		// jobs is out of scope for #642).
 		slog.ErrorContext(ctx, "dispatch_sync: mark dispatch_complete failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
 		return nil
+	}
+	// PSN links need only the imported titles and the current connection.
+	// Schedule while the typed outcome is available, even if matching is
+	// still in progress. A provider cooldown suppresses this follow-up.
+	if p.Storefront == "playstation-store" && (issues == nil || !issues.RateLimited) {
+		enqueueSyncStoreLinks(ctx, w.RiverClient, p.UserID, p.Storefront)
 	}
 	SyncCheckJobCompletion(ctx, w.DB, w.RiverClient, p.JobID)
 
@@ -433,7 +462,11 @@ func failSyncJob(ctx context.Context, db *bun.DB, jobID, msg string) {
 // not left silent. While the storefront stays broken (priorErr == true) no
 // notification is sent, so repeated scheduled syncs do not nag.
 func handleCredentialError(ctx context.Context, db *bun.DB, p DispatchSyncArgs, priorErr bool, credentials *string) {
-	markSyncJobFailed(ctx, db, p.JobID, "credentials error")
+	message := "credentials error"
+	if p.Storefront == "playstation-store" {
+		message = "PlayStation authentication failed. Reconnect your PlayStation account and retry."
+	}
+	markSyncJobFailed(ctx, db, p.JobID, message)
 	// A credentials failure is a hard sync failure; record it so it is visible
 	// in nexorious_sync_total rather than silently absent (see failSyncJob).
 	if p.Storefront != "" {
@@ -1050,10 +1083,16 @@ func SyncCheckJobCompletion(ctx context.Context, db *bun.DB, riverClient *river.
 	if !ok {
 		return
 	}
-	if failedCount > 0 {
+	var issueMessage string
+	if storefront == "playstation-store" {
+		if err := db.NewRaw(`SELECT COALESCE(error_message, '') FROM jobs WHERE id = ?`, jobID).Scan(ctx, &issueMessage); err != nil {
+			slog.WarnContext(ctx, "sync: read PlayStation outcome", logging.KeyErr, err)
+		}
+	}
+	if failedCount > 0 || issueMessage != "" {
 		notify.Emit(ctx, db, notify.EmitParams{
 			Type: notify.TypeSyncCompletedWithErrors, Scope: notify.ScopeUser, ActorUserID: userID,
-			Payload:  notify.SyncCompletedWithErrorsPayload{Storefront: storefront, Failed: failedCount, JobID: jobID},
+			Payload:  notify.SyncCompletedWithErrorsPayload{Storefront: storefront, Failed: failedCount, JobID: jobID, Detail: issueMessage},
 			DedupKey: jobID + ":" + notify.TypeSyncCompletedWithErrors,
 		})
 	} else {
@@ -1070,7 +1109,7 @@ func SyncCheckJobCompletion(ctx context.Context, db *bun.DB, riverClient *river.
 	// source="" time series.
 	if storefront != "" {
 		outcomeStatus := "completed"
-		if failedCount > 0 {
+		if failedCount > 0 || issueMessage != "" {
 			outcomeStatus = "completed_with_errors"
 		}
 		observability.RecordSyncOutcome(ctx, storefront, outcomeStatus)
@@ -1081,14 +1120,20 @@ func SyncCheckJobCompletion(ctx context.Context, db *bun.DB, riverClient *river.
 		}
 	}
 
-	// Kick off scoped, incremental store-link enrichment for this storefront.
-	// Best-effort: a missing River client (e.g. in tests) simply skips it.
-	if riverClient != nil && userID != "" && storefront != "" {
-		if _, err := riverClient.Insert(ctx, StoreLinkRefreshDispatchArgs{
-			UserID: userID, Storefront: storefront, Force: false,
-		}, nil); err != nil {
-			slog.WarnContext(ctx, "sync: enqueue store_link_refresh", logging.KeyErr, err)
-		}
+	// PSN schedules link enrichment at dispatch, before matching or review.
+	if storefront != "playstation-store" {
+		enqueueSyncStoreLinks(ctx, riverClient, userID, storefront)
+	}
+}
+
+func enqueueSyncStoreLinks(ctx context.Context, riverClient *river.Client[pgx.Tx], userID, storefront string) {
+	if riverClient == nil || userID == "" || storefront == "" {
+		return
+	}
+	if _, err := riverClient.Insert(ctx, StoreLinkRefreshDispatchArgs{
+		UserID: userID, Storefront: storefront, Force: false,
+	}, nil); err != nil {
+		slog.WarnContext(ctx, "sync: enqueue store_link_refresh", logging.KeyErr, err)
 	}
 }
 

@@ -13,54 +13,75 @@ import (
 )
 
 func (c *Client) get(ctx context.Context, endpoint, access string, destination any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return errors.New("invalid PSN request")
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	req.Header.Set("Apollo-Require-Preflight", "true")
+	resp, err := c.doWithRateLimit(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return responseStatus(resp.StatusCode)
+	}
+	if err := decodePSNResponse(resp.Body, destination, append([]string{access}, sessionSecrets(ctx)...)); err != nil {
+		return errors.New("invalid PSN response")
+	}
+	return nil
+}
+
+// Only retry explicit rate limits. An authentication challenge or transport
+// failure does not authorize another exchange.
+func (c *Client) doWithRateLimit(req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
 	for attempt := 0; ; attempt++ {
 		if err := c.limiter.Wait(ctx); err != nil {
-			return err
+			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return errors.New("invalid PSN request")
+		if attempt > 0 && req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, errors.New("PSN request unavailable")
+			}
+			req = req.Clone(ctx)
+			req.Body = body
 		}
-		req.Header.Set("Authorization", "Bearer "+access)
-		req.Header.Set("Apollo-Require-Preflight", "true")
 		resp, err := c.do(req)
 		if err != nil {
-			return errors.New("PSN request unavailable")
+			return nil, errors.New("PSN request unavailable")
 		}
-		if resp.StatusCode == http.StatusOK {
-			err := decodePSNResponse(resp.Body, destination, append([]string{access}, sessionSecrets(ctx)...))
-			_ = resp.Body.Close()
-			if err != nil {
-				return errors.New("invalid PSN response")
-			}
-			return nil
+		if resp.StatusCode != http.StatusTooManyRequests || attempt >= 2 {
+			return resp, nil
+		}
+		delay, retry := rateLimitDelay(resp.Header.Get("Retry-After"), attempt)
+		if !retry {
+			return resp, nil
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusTooManyRequests || attempt >= 2 {
-			return responseStatus(resp.StatusCode)
-		}
-		delay := time.Duration(1<<attempt) * time.Second
-		if after := resp.Header.Get("Retry-After"); after != "" {
-			if seconds, err := strconv.Atoi(after); err == nil && seconds >= 0 {
-				if seconds > 30 {
-					return responseStatus(resp.StatusCode)
-				}
-				delay = time.Duration(seconds) * time.Second
-			} else if until, err := http.ParseTime(after); err == nil {
-				delay = max(0, time.Until(until))
-				if delay > 30*time.Second {
-					return responseStatus(resp.StatusCode)
-				}
-			}
-		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-timer.C:
 		}
 	}
+}
+
+func rateLimitDelay(after string, attempt int) (time.Duration, bool) {
+	delay := time.Duration(1<<attempt) * time.Second
+	if seconds, err := strconv.Atoi(after); err == nil && seconds >= 0 {
+		if seconds > 30 {
+			return 0, false
+		}
+		delay = time.Duration(seconds) * time.Second
+	} else if until, err := http.ParseTime(after); err == nil {
+		delay = max(0, time.Until(until))
+	}
+	return delay, delay <= 30*time.Second
 }
 
 // Never follow provider redirects, including method-preserving redirects that

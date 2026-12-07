@@ -242,7 +242,8 @@ export const NON_STOREFRONT_JOB_SOURCE_LABELS: Partial<Record<JobSource, string>
 /**
  * Get a human-readable label for a job status.
  */
-export function getJobStatusLabel(status: JobStatus): string {
+export function getJobStatusLabel(status: JobStatus, errorMessage?: string | null): string {
+  if (status === JobStatus.COMPLETED && errorMessage) return 'Completed with issues';
   const labels: Record<JobStatus, string> = {
     [JobStatus.PENDING]: 'Pending',
     [JobStatus.PROCESSING]: 'Processing',

@@ -78,6 +78,14 @@ const mockFailedJob: Job = {
 };
 
 describe('JobCard', () => {
+  it('distinguishes a completed sync with enrichment issues', () => {
+    const errorMessage = 'Trophies could not be fully synchronized.';
+    render(<JobCard job={{ ...mockCompletedJob, errorMessage }} />);
+
+    expect(screen.getByText('Completed with issues')).toBeInTheDocument();
+    expect(screen.getByText(errorMessage)).toBeInTheDocument();
+  });
+
   describe('compact mode', () => {
     it('renders compact card with basic info', () => {
       render(<JobCard job={mockJob} compact />);

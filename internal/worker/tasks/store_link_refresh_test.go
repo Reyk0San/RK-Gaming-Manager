@@ -3,6 +3,7 @@ package tasks_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/drzero42/nexorious/internal/db/models"
+	"github.com/drzero42/nexorious/internal/services/playstationstore"
 	"github.com/drzero42/nexorious/internal/services/storelink"
 	"github.com/drzero42/nexorious/internal/worker/tasks"
 )
@@ -275,5 +277,52 @@ func TestStoreLinkRefreshItem_TimeoutIsGenerous(t *testing.T) {
 	w := &tasks.StoreLinkRefreshItemWorker{}
 	if got := w.Timeout(nil); got < 10*time.Minute {
 		t.Fatalf("item Timeout = %v, want >= 10m (must exceed River's 1m default)", got)
+	}
+}
+
+type psnLinkResolverFunc func() (string, error)
+
+func (f psnLinkResolverFunc) Resolve(context.Context, string, map[string]string) (string, error) {
+	return f()
+}
+
+func TestPlayStationStoreLinkStopsOnAuthFailureOrChangedConnection(t *testing.T) {
+	for _, changeConnection := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", changeConnection), func(t *testing.T) {
+			truncateAllTables(t)
+			ctx := context.Background()
+			userID := uuid.NewString()
+			insertTestUser(t, testDB, userID)
+			const store = "playstation-store"
+			if _, err := testDB.NewRaw(`INSERT INTO user_sync_configs(id,user_id,storefront,frequency,storefront_credentials) VALUES (?,?,'playstation-store','daily','encrypted-old')`, uuid.NewString(), userID).Exec(ctx); err != nil {
+				t.Fatal(err)
+			}
+			_, itemID := seedStoreLinkJobItem(t, userID, store, 1)
+			seedExternalGameSL(t, userID, store, "PPSA00000_00", nil)
+			seedExternalGameSL(t, userID, store, "PPSA00001_00", nil)
+			calls := 0
+			worker := tasks.StoreLinkRefreshItemWorker{DB: testDB, ResolverFor: func(context.Context, string, string) (storelink.Resolver, error) {
+				return psnLinkResolverFunc(func() (string, error) {
+					calls++
+					if !changeConnection {
+						return "", playstationstore.ErrInvalidNPSSOToken
+					}
+					if _, err := testDB.NewRaw(`UPDATE user_sync_configs SET storefront_credentials = 'encrypted-new' WHERE user_id = ?`, userID).Exec(ctx); err != nil {
+						t.Fatal(err)
+					}
+					return "123", nil
+				}), nil
+			}}
+			if err := worker.ProcessItem(ctx, itemID); err != nil {
+				t.Fatal(err)
+			}
+			var links int
+			if err := testDB.NewRaw(`SELECT count(store_link) FROM external_games WHERE user_id = ?`, userID).Scan(ctx, &links); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 || links != 0 || itemStatus(t, itemID) != "failed" {
+				t.Fatalf("group did not stop safely: calls=%d links=%d", calls, links)
+			}
+		})
 	}
 }

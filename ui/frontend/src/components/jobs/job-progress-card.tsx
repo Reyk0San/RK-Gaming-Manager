@@ -44,7 +44,7 @@ export function JobProgressCard({ job, onCancel, isCancelling }: JobProgressCard
             </CardTitle>
             <Badge variant={getJobStatusVariant(job.status)}>
               {isJobInProgress(job) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
-              {getJobStatusLabel(job.status)}
+              {getJobStatusLabel(job.status, job.errorMessage)}
             </Badge>
           </div>
         </CardHeader>

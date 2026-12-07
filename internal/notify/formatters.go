@@ -59,6 +59,13 @@ func Format(eventType string, payload json.RawMessage) (title, body string, deco
 		} else {
 			body = fmt.Sprintf("Your %s sync finished with %d failed item(s).", fallback(p.Storefront, "library"), p.Failed)
 		}
+		if decodeErr == nil && p.Detail != "" {
+			if p.Failed == 0 {
+				body = p.Detail
+			} else {
+				body += " " + p.Detail
+			}
+		}
 
 	case TypeSyncNeedsReview:
 		var p SyncNeedsReviewPayload

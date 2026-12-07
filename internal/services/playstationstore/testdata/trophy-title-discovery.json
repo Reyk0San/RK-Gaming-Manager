@@ -1,0 +1,34 @@
+{
+  "titles": [
+    {
+      "npTitleId": "CUSA00000_00",
+      "trophyTitles": [
+        {
+          "npCommunicationId": "NPWR00001_00",
+          "npServiceName": "trophy",
+          "trophyTitleName": "PS4 set",
+          "progress": 17,
+          "definedTrophies": {"bronze": 1, "silver": 1, "gold": 1, "platinum": 1}
+        },
+        {
+          "npCommunicationId": "NPWR00003_00",
+          "npServiceName": "trophy",
+          "trophyTitleName": "PS4 regional set",
+          "progress": 0
+        }
+      ]
+    },
+    {
+      "npTitleId": "PPSA00000_00",
+      "trophyTitles": [
+        {
+          "npCommunicationId": "NPWR00002_00",
+          "npServiceName": "trophy2",
+          "trophyTitleName": "PS5 set",
+          "progress": 0,
+          "definedTrophies": {"bronze": 1, "silver": 1, "gold": 1, "platinum": 1}
+        }
+      ]
+    }
+  ]
+}
