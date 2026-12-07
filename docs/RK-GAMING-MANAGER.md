@@ -365,3 +365,7 @@ de référence : `go test -timeout 600s ./...`, `npm test` dans `ui/frontend`,
 validation Compose. Les tests d’intégration Go utilisent PostgreSQL 18 via
 Testcontainers et nécessitent un daemon Docker accessible. Une indisponibilité
 de dépendances ou de Docker est un blocage de validation, pas un test réussi.
+
+## Qualification Xbox Network
+
+La vérification native de l’accès au profil requiert une application Microsoft appartenant à l’opérateur. Les droits de lecture intertitres restent à qualifier. Les étapes Dockge, les requêtes PostgreSQL et le retour arrière figurent dans le [guide Xbox Network](xbox-network.md).

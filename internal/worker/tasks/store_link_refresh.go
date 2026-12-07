@@ -24,7 +24,7 @@ import (
 )
 
 // resolvableStorefronts are the slugs the enrichment worker can resolve.
-var resolvableStorefronts = []string{"steam", "gog", "epic-games-store", "playstation-store"}
+var resolvableStorefronts = []string{"steam", "gog", "epic-games-store", "playstation-store", "microsoft-store"}
 
 // resolverFactory builds a storelink.Resolver for a (storefront, user). The real
 // implementation (with creds) is wired in cmd/nexorious/serve.go.

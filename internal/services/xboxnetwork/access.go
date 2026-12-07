@@ -1,0 +1,171 @@
+package xboxnetwork
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const identityURL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/"
+const maxResponse = 1 << 20
+
+var clientIDPattern = regexp.MustCompile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+var userCodePattern = regexp.MustCompile("^[A-Z0-9-]{4,24}$")
+var numericClaim = regexp.MustCompile("^[0-9]{1,20}$")
+
+// CheckProfileAccess verifies the configured client's delegated retail profile
+// access. The caller displays the short-lived user code in the local terminal.
+func CheckProfileAccess(ctx context.Context, clientID string, showCode func(string) error) error {
+	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return checkProfileAccess(ctx, client, clientID, showCode)
+}
+
+func request(ctx context.Context, client *http.Client, method, endpoint, contentType string, body io.Reader, headers http.Header, dst any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return 0, errors.New("invalid Xbox request")
+	}
+	for name, values := range headers {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, errors.New("Xbox service request unavailable")
+	}
+	defer resp.Body.Close()
+	// OAuth polling uses HTTP 400 for pending consent. Decode only that
+	// endpoint's structured result. Never include provider text in an error.
+	if resp.StatusCode != 200 && !(endpoint == identityURL+"token" && resp.StatusCode == 400) {
+		return resp.StatusCode, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil || len(data) > maxResponse || json.Unmarshal(data, dst) != nil {
+		return resp.StatusCode, errors.New("invalid provider response")
+	}
+	return resp.StatusCode, nil
+}
+
+func checkProfileAccess(ctx context.Context, client *http.Client, clientID string, showCode func(string) error) error {
+	if !clientIDPattern.MatchString(clientID) {
+		return errors.New("set the client ID of your own Microsoft public client application")
+	}
+	var grant struct {
+		Code     string `json:"device_code"`
+		UserCode string `json:"user_code"`
+		Expires  int    `json:"expires_in"`
+		Interval int    `json:"interval"`
+	}
+	form := url.Values{"client_id": {clientID}, "scope": {"XboxLive.signin"}}
+	if _, err := request(ctx, client, "POST", identityURL+"devicecode", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &grant); err != nil {
+		return fmt.Errorf("device authorization: %w", err)
+	}
+	if grant.Code == "" || !userCodePattern.MatchString(grant.UserCode) || grant.Expires <= 0 || grant.Expires > 3600 || grant.Interval < 0 || grant.Interval > grant.Expires {
+		return errors.New("invalid device challenge")
+	}
+	if err := showCode(grant.UserCode); err != nil {
+		return err
+	}
+	interval := grant.Interval
+	if interval == 0 {
+		interval = 5
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(grant.Expires)*time.Second)
+	defer cancel()
+	form = url.Values{"client_id": {clientID}, "device_code": {grant.Code}, "grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}}
+	for {
+		timer := time.NewTimer(time.Duration(interval) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		var result struct {
+			Access string `json:"access_token"`
+			Error  string `json:"error"`
+		}
+		status, err := request(ctx, client, "POST", identityURL+"token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &result)
+		if err != nil {
+			return fmt.Errorf("Microsoft token exchange: %w", err)
+		}
+		if status == 200 && result.Access != "" && result.Error == "" {
+			return verifyXboxProfile(ctx, client, result.Access)
+		}
+		switch result.Error {
+		case "authorization_pending":
+			continue
+		case "slow_down":
+			interval += 5
+		default:
+			return errors.New("Microsoft authorization expired or was refused")
+		}
+	}
+}
+
+type xboxToken struct {
+	Token         string
+	DisplayClaims struct {
+		XUI []struct {
+			Hash string `json:"uhs"`
+			XUID string `json:"xid"`
+		} `json:"xui"`
+	}
+}
+
+func exchange(ctx context.Context, client *http.Client, endpoint, party string, properties map[string]any) (xboxToken, error) {
+	var token xboxToken
+	body, err := json.Marshal(map[string]any{"Properties": properties, "RelyingParty": party, "TokenType": "JWT"})
+	if err != nil {
+		return token, errors.New("invalid Xbox token request")
+	}
+	_, err = request(ctx, client, "POST", endpoint, "application/json", bytes.NewReader(body), http.Header{"X-Xbl-Contract-Version": {"1"}}, &token)
+	if err == nil && token.Token == "" {
+		err = errors.New("missing Xbox token")
+	}
+	return token, err
+}
+
+func verifyXboxProfile(ctx context.Context, client *http.Client, access string) error {
+	user, err := exchange(ctx, client, "https://user.auth.xboxlive.com/user/authenticate", "http://auth.xboxlive.com", map[string]any{"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": "d=" + access})
+	if err != nil {
+		return fmt.Errorf("Xbox user token: %w", err)
+	}
+	token, err := exchange(ctx, client, "https://xsts.auth.xboxlive.com/xsts/authorize", "http://xboxlive.com", map[string]any{"SandboxId": "RETAIL", "UserTokens": []string{user.Token}})
+	if err != nil {
+		return fmt.Errorf("retail XSTS: %w", err)
+	}
+	if len(token.DisplayClaims.XUI) != 1 {
+		return errors.New("missing Xbox account claim")
+	}
+	account := token.DisplayClaims.XUI[0]
+	if !numericClaim.MatchString(account.Hash) || !numericClaim.MatchString(account.XUID) {
+		return errors.New("invalid or unavailable Xbox account identity")
+	}
+	var profile struct {
+		Users []struct{ ID string } `json:"profileUsers"`
+	}
+	_, err = request(ctx, client, "GET", "https://profile.xboxlive.com/users/xuid("+account.XUID+")/profile/settings?settings=Gamertag", "", nil, http.Header{"Authorization": {"XBL3.0 x=" + account.Hash + ";" + token.Token}, "X-Xbl-Contract-Version": {"3"}}, &profile)
+	if err != nil {
+		return fmt.Errorf("Xbox profile: %w", err)
+	}
+	if len(profile.Users) != 1 || profile.Users[0].ID != account.XUID {
+		return errors.New("Xbox profile did not match the authorized account")
+	}
+	return nil
+}

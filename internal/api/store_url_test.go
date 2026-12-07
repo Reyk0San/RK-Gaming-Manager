@@ -14,6 +14,8 @@ func TestBuildStoreURL(t *testing.T) {
 		{"gog", "gog", "the-witcher-3-wild-hunt", "https://www.gog.com/game/the-witcher-3-wild-hunt", true},
 		{"epic", "epic-games-store", "fortnite", "https://store.epicgames.com/en-US/p/fortnite", true},
 		{"psn", "playstation-store", "10002694", "https://store.playstation.com/en-us/concept/10002694", true},
+		{"microsoft", "microsoft-store", "9abcdef01234", "https://www.microsoft.com/store/productId/9ABCDEF01234", true},
+		{"invalid microsoft", "microsoft-store", "../productId/other", "", false},
 		{"humble null", "humble-bundle", "", "", false},
 		{"empty link", "steam", "", "", false},
 		{"unknown storefront", "itch", "abc", "", false},

@@ -38,6 +38,7 @@ import (
 	steamsvc "github.com/drzero42/nexorious/internal/services/steam"
 	"github.com/drzero42/nexorious/internal/services/storelink"
 	"github.com/drzero42/nexorious/internal/services/updatecheck"
+	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
 	"github.com/drzero42/nexorious/internal/worker/tasks"
 )
 
@@ -761,6 +762,8 @@ func buildAdapterFactory(
 func buildStoreLinkResolverFactory(db *bun.DB, encrypter *crypto.Encrypter, psnClient *playstationstoresvc.Client) func(context.Context, string, string) (storelink.Resolver, error) {
 	return func(ctx context.Context, storefront, userID string) (storelink.Resolver, error) {
 		switch storefront {
+		case "microsoft-store":
+			return xboxnetwork.StoreResolver{}, nil
 		case "steam":
 			return storelink.NewSteamResolver(), nil
 		case "gog":
