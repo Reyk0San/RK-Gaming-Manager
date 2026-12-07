@@ -26,6 +26,7 @@ import (
 	"github.com/drzero42/nexorious/internal/notify"
 	"github.com/drzero42/nexorious/internal/ratelimit"
 	"github.com/drzero42/nexorious/internal/services/igdb"
+	"github.com/drzero42/nexorious/internal/services/playstationprogress"
 	"github.com/drzero42/nexorious/internal/worker/tasks"
 )
 
@@ -1665,6 +1666,17 @@ func TestUserGameWorker_OwnershipRankGuard(t *testing.T) {
 		`INSERT INTO external_game_platforms (id, external_game_id, platform, hours_played, created_at) VALUES (?, ?, 'playstation-4', 20.0, now())`,
 		uuid.NewString(), egID,
 	).Exec(ctx)
+	configID := uuid.NewString()
+	credentials := "encrypted-fixture"
+	if _, err := testDB.NewRaw(`INSERT INTO user_sync_configs(id,user_id,storefront,frequency,storefront_credentials)
+		VALUES (?,?,'playstation-store','daily',?)`, configID, userID, credentials).Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seconds, observedAt := int64(72000), time.Now().UTC()
+	if err := playstationprogress.Save(ctx, testDB, userID, configID, egID, "playstation-4", &credentials,
+		playstationprogress.Snapshot{PlaytimeSeconds: &seconds, PlaytimeAt: &observedAt}); err != nil {
+		t.Fatal(err)
+	}
 	itemID := uuid.NewString()
 	_, _ = testDB.ExecContext(ctx,
 		`INSERT INTO job_items (id, job_id, user_id, item_key, source_title, external_game_id, source_metadata, status, result, igdb_candidates)

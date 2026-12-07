@@ -1,0 +1,1 @@
+DROP TABLE playstation_progress_snapshots;

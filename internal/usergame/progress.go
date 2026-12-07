@@ -18,11 +18,11 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 		var credentials *string
 		if err := tx.NewRaw(`SELECT c.storefront_credentials FROM user_sync_configs c
             JOIN user_games ug ON ug.user_id=c.user_id JOIN user_game_platforms p ON p.user_game_id=ug.id
-            WHERE p.id=? AND c.storefront='steam' FOR SHARE OF c`, id).Scan(ctx, &credentials); err != nil {
+            WHERE p.id=? AND c.storefront=p.storefront FOR SHARE OF c`, id).Scan(ctx, &credentials); err != nil {
 			return err
 		}
 		if steamprogress.CredentialTag(credentials) != *in.SourceCredentialTag {
-			return fmt.Errorf("Steam account changed: %w", ErrValidation)
+			return fmt.Errorf("sync account changed: %w", ErrValidation)
 		}
 	}
 	if err := validateProgress(in); err != nil {
@@ -45,6 +45,12 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 		if !owned {
 			return ErrNotFound
 		}
+	}
+	// A PSN library entry without a measured duration is still valid ownership
+	// data. Do not advance playtime provenance for an absent measurement.
+	if in.SyncFromSource && in.Storefront != nil && *in.Storefront == "playstation-store" &&
+		in.HoursPlayed == nil && in.AchievementsUnlocked == nil && in.AchievementsTotal == nil && in.Progress == nil {
+		return nil
 	}
 	restoring := in.Progress != nil
 	if restoring {

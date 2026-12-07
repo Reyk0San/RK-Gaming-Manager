@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 import { AchievementEntry } from './achievement-entry';
 import { AchievementSummary } from './achievement-summary';
 import type {
+  AchievementChoice,
   AchievementPage,
   AchievementQuery,
   AchievementSort,
@@ -44,14 +45,19 @@ interface DisplayPreferences {
   sort: AchievementSort;
 }
 
-function readPreferences(): DisplayPreferences {
+function readPreferences(key: string, trophies: boolean): DisplayPreferences {
   const defaults: DisplayPreferences = { open: true, layout: 'grid', sort: 'name' };
   try {
-    const saved = JSON.parse(localStorage.getItem(PREFERENCES_KEY) ?? 'null');
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     return {
       open: saved?.open !== false,
       layout: saved?.layout === 'list' ? 'list' : 'grid',
-      sort: saved?.sort === 'date' || saved?.sort === 'status' ? saved.sort : 'name',
+      sort:
+        saved?.sort === 'date' ||
+        saved?.sort === 'status' ||
+        (trophies && saved?.sort === 'category')
+          ? saved.sort
+          : 'name',
     };
   } catch {
     return defaults;
@@ -60,14 +66,56 @@ function readPreferences(): DisplayPreferences {
 
 interface AchievementPanelProps {
   source: string;
+  platform?: string;
+  trophies?: boolean;
   queryKey: readonly string[];
   loadPage: (query: AchievementQuery, signal: AbortSignal) => Promise<AchievementPage>;
 }
 
-export function AchievementPanel({ source, queryKey, loadPage }: AchievementPanelProps) {
+function ChoiceSelect({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: AchievementChoice[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      className="h-11 min-w-0 w-full rounded-md border border-input bg-background px-3 text-base shadow-xs focus-visible:outline-2 focus-visible:outline-ring sm:text-sm"
+    >
+      {options.map((option) => (
+        <option key={option.id} value={option.id}>
+          {option.name || option.id}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function AchievementPanel({
+  source,
+  platform,
+  trophies = false,
+  queryKey,
+  loadPage,
+}: AchievementPanelProps) {
   const headingId = useId();
   const { formatDate, formatDateTime } = useDateFormat();
-  const [preferences, setPreferences] = useState(readPreferences);
+  const preferenceKey = trophies ? `${PREFERENCES_KEY}:${source}` : PREFERENCES_KEY;
+  const heading = trophies ? 'Trophies' : 'Achievements';
+  const noun = heading.toLowerCase();
+  const providerPlatform = (value?: string) => value || platform;
+  const [preferences, setPreferences] = useState(() => readPreferences(preferenceKey, trophies));
+  const [set, setSet] = useState('');
+  const [group, setGroup] = useState('');
+  const [category, setCategory] = useState('');
   const [status, setStatus] = useState<AchievementStatus>('all');
   const [search, setSearch] = useState('');
   const [offset, setOffset] = useState(0);
@@ -77,6 +125,7 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
     search: search.trim(),
     offset,
     limit: PAGE_SIZE,
+    ...(trophies && { set, group, category }),
   };
 
   const { data, isPending, isError, isPlaceholderData, refetch } = useQuery({
@@ -92,7 +141,7 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
     const next = { ...preferences, ...changes };
     setPreferences(next);
     try {
-      localStorage.setItem(PREFERENCES_KEY, JSON.stringify(next));
+      localStorage.setItem(preferenceKey, JSON.stringify(next));
     } catch {
       // The current view still works when storage is disabled.
     }
@@ -114,13 +163,15 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                 </span>
                 <span className="min-w-0 flex-1">
                   <span id={headingId} className="block text-lg font-semibold leading-tight">
-                    Achievements
+                    {heading}
                   </span>
                   <span
                     id={`${headingId}-source`}
                     className="block text-sm font-normal text-muted-foreground"
                   >
-                    {data?.platform ? `${data.platform} · ${source}` : source}
+                    {providerPlatform(data?.platform)
+                      ? `${providerPlatform(data?.platform)} · ${source}`
+                      : source}
                   </span>
                 </span>
                 <ChevronDown
@@ -137,6 +188,8 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                   unlocked={data.unlocked}
                   total={data.total}
                   syncedAt={data.syncedAt}
+                  counts={data.counts}
+                  officialPercent={data.officialPercent}
                   formatDateTime={formatDateTime}
                 />
               )}
@@ -150,8 +203,8 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                       />
                       <Input
                         type="search"
-                        aria-label="Search achievements"
-                        placeholder="Search achievements"
+                        aria-label={`Search ${noun}`}
+                        placeholder={`Search ${noun}`}
                         className="h-11 pl-9 text-base sm:text-sm"
                         value={search}
                         onChange={(event) => {
@@ -161,7 +214,7 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                       />
                     </div>
                     <select
-                      aria-label="Sort achievements"
+                      aria-label={`Sort ${noun}`}
                       className="h-11 min-w-0 rounded-md border border-input bg-background px-3 text-base shadow-xs focus-visible:outline-2 focus-visible:outline-ring sm:text-sm"
                       value={preferences.sort}
                       onChange={(event) => {
@@ -169,6 +222,7 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                         setOffset(0);
                       }}
                     >
+                      {trophies && <option value="category">Category (platinum first)</option>}
                       {sorts.map(({ value, label }) => (
                         <option key={value} value={value}>
                           {label}
@@ -176,6 +230,56 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                       ))}
                     </select>
                   </div>
+                  {trophies && data && (
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {data.sets && data.sets.length > 1 && (
+                        <ChoiceSelect
+                          label="Trophy set"
+                          value={data.set ?? set}
+                          options={data.sets}
+                          onChange={(value) => {
+                            setSet(value);
+                            setGroup('');
+                            setOffset(0);
+                          }}
+                        />
+                      )}
+                      {data.groups && data.groups.length > 1 && (
+                        <ChoiceSelect
+                          label="Trophy group"
+                          value={group}
+                          options={[
+                            { id: '', name: 'All trophy groups' },
+                            ...data.groups.map((option) => ({
+                              ...option,
+                              name: option.id === 'default' ? 'Base game' : option.name,
+                            })),
+                          ]}
+                          onChange={(value) => {
+                            setGroup(value);
+                            setOffset(0);
+                          }}
+                        />
+                      )}
+                      {data.counts && (
+                        <ChoiceSelect
+                          label="Trophy category"
+                          value={category}
+                          options={[
+                            { id: '', name: 'All categories' },
+                            ...data.counts.map(({ category }) => ({
+                              id: category,
+                              name: category.charAt(0).toUpperCase() + category.slice(1),
+                            })),
+                          ]}
+                          onChange={(value) => {
+                            setCategory(value);
+                            setOffset(0);
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div
                       role="group"
@@ -234,11 +338,11 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                     role="status"
                     className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
                   >
-                    Loading achievements…
+                    Loading {noun}…
                   </p>
                 ) : isError ? (
                   <div role="alert" className="space-y-3 rounded-lg border p-4 text-sm">
-                    <p>Achievements could not be loaded.</p>
+                    <p>{heading} could not be loaded.</p>
                     <Button type="button" variant="outline" onClick={() => void refetch()}>
                       Retry
                     </Button>
@@ -248,7 +352,7 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                     role="status"
                     className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
                   >
-                    Achievements unavailable. They will appear after a successful sync.
+                    {heading} unavailable. They will appear after a successful sync.
                   </p>
                 ) : data.items.length === 0 ? (
                   <p
@@ -256,14 +360,14 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
                     className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
                   >
                     {data.total === 0
-                      ? 'This game has no achievements.'
+                      ? `This game has no ${noun}.`
                       : data.filteredTotal === 0
-                        ? 'No achievements match your search and filters.'
-                        : 'This page has no achievements.'}
+                        ? `No ${noun} match your search and filters.`
+                        : `This page has no ${noun}.`}
                   </p>
                 ) : (
                   <ul
-                    aria-label={`Achievements ${preferences.layout}`}
+                    aria-label={`${heading} ${preferences.layout}`}
                     role="list"
                     className={cn(
                       preferences.layout === 'grid'
@@ -285,7 +389,7 @@ export function AchievementPanel({ source, queryKey, loadPage }: AchievementPane
 
               {hasProgress && !isError && (data.filteredTotal > PAGE_SIZE || offset > 0) && (
                 <nav
-                  aria-label="Achievements pagination"
+                  aria-label={`${heading} pagination`}
                   className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
                 >
                   <p role="status" className="text-sm text-muted-foreground">

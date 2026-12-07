@@ -91,7 +91,7 @@ export function PlaystationStoreConnectionCard({
           <CardDescription>
             {isConfigured
               ? 'Your PlayStation Network account is connected'
-              : 'Connect your PlayStation Network account to sync your game library'}
+              : 'Connect your PlayStation Network account to sync supported PS4 and PS5 games, playtime and trophies'}
           </CardDescription>
         </div>
       </CardHeader>
@@ -147,7 +147,8 @@ export function PlaystationStoreConnectionCard({
                     <div className="rounded border border-yellow-200 bg-yellow-50 p-2 text-yellow-800 dark:border-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-200">
                       <strong>Security Note:</strong> Your NPSSO token expires approximately every 2
                       months. You&apos;ll need to get a new token when it expires. The token is
-                      stored securely and only used to sync your library.
+                      encrypted on the server and used for PlayStation synchronization. Complete any
+                      sign-in challenge directly with Sony.
                     </div>
                     <div className="rounded border border-blue-200 bg-blue-50 p-2 text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-200">
                       <strong>Note:</strong> PS3 games cannot be synced due to PlayStation Network

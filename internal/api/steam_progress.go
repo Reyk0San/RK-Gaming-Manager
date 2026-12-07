@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/drzero42/nexorious/internal/auth"
@@ -34,15 +33,9 @@ func (h *UserGamesHandler) HandleSteamProgress(c *echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "database error")
 	}
-	offset, limit := 0, 50
-	for key, target := range map[string]*int{"offset": &offset, "limit": &limit} {
-		if raw := c.QueryParam(key); raw != "" {
-			value, err := strconv.Atoi(raw)
-			if err != nil || value < 0 || (key == "limit" && (value == 0 || value > 100)) {
-				return echo.NewHTTPError(http.StatusBadRequest, "invalid pagination")
-			}
-			*target = value
-		}
+	offset, limit, err := achievementPagination(c)
+	if err != nil {
+		return err
 	}
 	status, order := c.QueryParam("status"), c.QueryParam("sort")
 	switch status {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/drzero42/nexorious/internal/services/playstationprogress"
 	"github.com/drzero42/nexorious/internal/services/steamprogress"
 )
 
@@ -23,8 +24,9 @@ type ExternalGameEntry struct {
 	// SourceMetadata carries per-source resolution inputs captured at sync time
 	// (e.g. Epic's namespace). Persisted to external_games.source_metadata; never
 	// used to render store_link directly. Nil/empty for stores that need nothing.
-	SourceMetadata map[string]string
-	SteamProgress  *steamprogress.Progress
+	SourceMetadata      map[string]string
+	SteamProgress       *steamprogress.Progress
+	PlayStationProgress *playstationprogress.Snapshot
 }
 
 // Adapter is the interface every storefront adapter must satisfy.

@@ -22,6 +22,7 @@ import (
 	igdbsvc "github.com/drzero42/nexorious/internal/services/igdb"
 	"github.com/drzero42/nexorious/internal/services/matching"
 	"github.com/drzero42/nexorious/internal/services/platformresolution"
+	"github.com/drzero42/nexorious/internal/services/playstationprogress"
 	"github.com/drzero42/nexorious/internal/services/steamprogress"
 	"github.com/drzero42/nexorious/internal/services/storefrontadapter"
 	"github.com/drzero42/nexorious/internal/usergame"
@@ -50,8 +51,15 @@ type DispatchSyncArgs struct {
 
 func (DispatchSyncArgs) Kind() string { return "dispatch_sync" }
 
-func (DispatchSyncArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{MaxAttempts: 3, Priority: 1}
+// QueuePlayStationSync keeps the network-bound PSN dispatcher off Steam's queue.
+const QueuePlayStationSync = "playstation_sync"
+
+func (args DispatchSyncArgs) InsertOpts() river.InsertOpts {
+	opts := river.InsertOpts{MaxAttempts: 3, Priority: 1}
+	if args.Storefront == "playstation-store" {
+		opts.Queue = QueuePlayStationSync
+	}
+	return opts
 }
 
 // Timeout overrides River's 1-minute default so large libraries (hundreds of
@@ -232,6 +240,11 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 					return err
 				}
 			}
+			if p.Storefront == "playstation-store" && e.PlayStationProgress != nil && len(platforms) == 1 {
+				if err := playstationprogress.Save(ctx, w.DB, p.UserID, cfg.ID, egID, platforms[0], cfg.StorefrontCredentials, *e.PlayStationProgress); err != nil {
+					return err
+				}
+			}
 			seenPlatforms[egID] = append(seenPlatforms[egID], platforms...)
 			upsertPlatforms(ctx, w.DB, egID, platforms, e.PlaytimeHours, e.AchievementsUnlocked, e.AchievementsTotal)
 			if isSkipped {
@@ -263,6 +276,9 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 		}
 		return nil
 	}); err != nil {
+		if p.Storefront == "playstation-store" && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if errors.Is(err, ErrCredentials) {
 			handleCredentialError(ctx, w.DB, p, cfg.CredentialsError)
 			return nil
@@ -311,8 +327,8 @@ func (w *DispatchSyncWorker) Work(ctx context.Context, job *river.Job[DispatchSy
 	// Update last_synced_at and clear any prior credentials_error flag.
 	syncedNow := time.Now().UTC()
 	if _, err := w.DB.NewRaw(
-		`UPDATE user_sync_configs SET last_synced_at = ?, credentials_error = false, updated_at = now() WHERE user_id = ? AND storefront = ?`,
-		syncedNow, p.UserID, p.Storefront,
+		`UPDATE user_sync_configs SET last_synced_at = ?, credentials_error = false, updated_at = now() WHERE user_id = ? AND storefront = ? AND (storefront <> 'playstation-store' OR storefront_credentials IS NOT DISTINCT FROM ?)`,
+		syncedNow, p.UserID, p.Storefront, cfg.StorefrontCredentials,
 	).Exec(context.Background()); err != nil {
 		slog.WarnContext(ctx, "dispatch_sync: update last_synced_at failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
 	}
@@ -775,9 +791,27 @@ func (w *UserGameWorker) Work(ctx context.Context, job *river.Job[UserGameArgs])
 				egp.AchievementsTotal = nil
 			}
 		}
+		hours := &egp.HoursPlayed
+		if eg.Storefront == "playstation-store" {
+			snapshot, tag, err := playstationprogress.LoadCurrent(ctx, w.DB, item.UserID, eg.ID, egp.Platform, false)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			hours = nil
+			egp.AchievementsUnlocked, egp.AchievementsTotal = nil, nil
+			if tag != "" {
+				sourceCredentialTag = &tag
+			}
+			if snapshot != nil && snapshot.PlaytimeSeconds != nil {
+				value := float64(*snapshot.PlaytimeSeconds) / 3600
+				hours = &value
+				sourceAccountID = &tag
+				observedAt = *snapshot.PlaytimeAt
+			}
+		}
 		plats = append(plats, usergame.PlatformInput{
 			Platform: &egp.Platform, Storefront: &storefrontSlug,
-			HoursPlayed: &egp.HoursPlayed, OwnershipStatus: &ownership,
+			HoursPlayed: hours, OwnershipStatus: &ownership,
 			IsAvailable: boolptr(true), ExternalGameID: &eg.ID,
 			SyncFromSource:       true,
 			ObservedAt:           &observedAt,

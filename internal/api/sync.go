@@ -711,16 +711,17 @@ func (h *SyncHandler) HandlePlaystationStoreConnect(c *echo.Context) error {
 	}
 
 	info, err := h.playstationStoreClient.GetAccountInfo(c.Request().Context(), req.NpssoToken)
-	if err != nil {
+	if errors.Is(err, ErrInvalidNPSSOToken) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid_npsso_token")
 	}
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, "PlayStation Network is temporarily unavailable")
+	}
 
-	// Store only what is read back: the token (sync adapter factory) and the
-	// online ID (status handler). Legacy rows may carry extra fields
-	// (account_id, region, is_verified, token_expired_at); decoders ignore them.
 	creds := map[string]any{
 		"npsso_token": req.NpssoToken,
 		"online_id":   info.OnlineID,
+		"account_id":  info.AccountID,
 	}
 	if err := h.persistStorefrontCredentials(context.Background(), userID, "playstation-store", creds); err != nil {
 		slog.ErrorContext(c.Request().Context(), "psn: persist storefront credentials failed", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
