@@ -22,7 +22,7 @@ func TestTitleMatching(t *testing.T) {
 		{"Sample Definitive", "Game", "xbox-one", 0, "probable"}, {"Sample remastered", "Game", "pc-windows", 0, "probable"},
 		{"Sample Remake", "Game", "xbox-series", 0, "probable"}, {"Sample Demo", "Game", "xbox-one", 0, "probable"},
 		{"Sample Game Preview", "Game", "pc-windows", 0, "probable"}, {"Sample", "Application", "pc-windows", 1, "none"},
-		{"Sample", "", "xbox-one", 1, "none"}, {"Sample", "Game", "unrecognized", 0, "none"},
+		{"Sample", "", "xbox-one", 1, "probable"}, {"Sample", "Game", "unrecognized", 0, "none"},
 	} {
 		got, _ := rankMatches(tc.name, titleCategory(tc.kind, "", tc.name), "", []string{tc.platform}, hits, tc.confirmed)
 		if got != tc.level {

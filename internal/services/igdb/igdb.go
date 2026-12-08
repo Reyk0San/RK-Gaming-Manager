@@ -667,3 +667,25 @@ func sortByScore(items []scoredCandidate) {
 		}
 	}
 }
+
+// ExternalGameURLs reads optional identity references for one confirmed IGDB
+// game. The caller validates the origin, path and product identity.
+func (c *Client) ExternalGameURLs(ctx context.Context, id int) ([]string, error) {
+	if !c.configured {
+		return nil, ErrIGDBNotConfigured
+	}
+	games, err := c.searchIGDB(ctx, fmt.Sprintf("fields websites.url,external_games.url; where id = %d; limit 1;", id))
+	if err != nil {
+		return nil, err
+	}
+	if len(games) != 1 || games[0].ID != id {
+		return nil, ErrGameNotFound
+	}
+	var urls []string
+	for _, refs := range [][]igdbExternalLink{games[0].Websites, games[0].ExternalGames} {
+		for _, ref := range refs {
+			urls = append(urls, ref.URL)
+		}
+	}
+	return urls, nil
+}

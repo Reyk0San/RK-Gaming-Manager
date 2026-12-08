@@ -261,6 +261,9 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 	if titleID == "" && len(candidates) > 0 {
 		titleID = candidates[0].TitleID
 	}
+	if requested, _ := ctx.Value(qualificationTitleKey{}).(string); requested != "" {
+		titleID = requested
+	}
 	if titleID != "" {
 		selected[titleID] = true
 		rows, complete := p.pages("achievements", "achievement_pagination", base+"achievements", url.Values{"titleId": {titleID}, "maxItems": {"100"}}, true)
@@ -403,8 +406,8 @@ func summarizeAchievements(r Report, rows []json.RawMessage, titleID string, com
 		if a.IsSecret != nil && *a.IsSecret {
 			counts["secret"]++
 		}
-		_, media := achievementMedia(a.MediaAssets, a.IsSecret == nil || *a.IsSecret && a.ProgressState != "Achieved")
-		counts["media_"+media]++
+		media := inspectAchievementMedia(a.MediaAssets, a.IsSecret == nil || *a.IsSecret && a.ProgressState != "Achieved", counts)
+		counts["media_"+media.Status]++
 		percentage, _, rarity := achievementRarity(a.Rarity)
 		counts["rarity_"+rarity]++
 		if percentage != nil {

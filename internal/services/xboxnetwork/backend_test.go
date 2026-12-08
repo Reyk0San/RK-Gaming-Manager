@@ -16,6 +16,7 @@ import (
 	"github.com/drzero42/nexorious/internal/config"
 	"github.com/drzero42/nexorious/internal/crypto"
 	"github.com/drzero42/nexorious/internal/db/migrations"
+	"github.com/drzero42/nexorious/internal/services/igdb"
 	"github.com/testcontainers/testcontainers-go"
 	pg "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -24,6 +25,20 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 	migrate "github.com/uptrace/bun/migrate"
 )
+
+type fixtureStoreReferences struct{ calls int }
+
+func (f *fixtureStoreReferences) Configured() bool { return true }
+func (f *fixtureStoreReferences) SearchGames(context.Context, string, int, []int) ([]igdb.GameMetadata, error) {
+	return nil, nil
+}
+func (f *fixtureStoreReferences) ExternalGameURLs(_ context.Context, id int) ([]string, error) {
+	f.calls++
+	if id != 10 {
+		return nil, fmt.Errorf("unexpected IGDB identity")
+	}
+	return []string{"https://www.xbox.com/fr-FR/games/store/second/9ZZZZZZ00000"}, nil
+}
 
 func TestBackendLifecycle(t *testing.T) {
 	ctx := context.Background()
@@ -123,7 +138,7 @@ func TestBackendLifecycle(t *testing.T) {
 			body = `{"titles":[{"titleId":"99","name":"First","type":"Game","devices":["Scarlett","Durango","Win32"],"detail":{"availabilities":[{"productId":"9ABCDEF12345"}]},"serviceConfigId":"11111111-1111-4111-8111-111111111111"}]}`
 		case "achievements.xboxlive.com":
 			if strings.HasSuffix(req.URL.Path, "/history/titles") {
-				body = `{"titles":[{"titleId":99,"name":"First"},{"titleId":100,"name":"Second"}],"pagingInfo":{"totalRecords":2}}`
+				body = `{"titles":[{"titleId":99,"name":"First"},{"titleId":100,"name":"Second","platform":"Durango"}],"pagingInfo":{"totalRecords":2}}`
 			} else if req.URL.Query().Get("titleId") == "100" {
 				body = `{"achievements":[],"pagingInfo":{"totalRecords":0}}`
 			} else if req.URL.Query().Get("continuationToken") == "" {
@@ -138,6 +153,12 @@ func TestBackendLifecycle(t *testing.T) {
 				t.Error("wrong Store request")
 			}
 			body = `{"Products":[{"ProductId":"9ABCDEF12345"}]}`
+			if req.URL.Query().Get("bigIds") == "9ZZZZZZ00000" {
+				body = `{"Products":[{"ProductId":"9ZZZZZZ00000","ProductKind":"Game","ProductType":"Game",
+   "AlternateIds":[{"IdType":"XboxTitleId","Value":"100"}],"LocalizedProperties":[{"ProductTitle":"Second","Markets":["FR"]}],
+   "MarketProperties":[{"Markets":["FR"]}],"Properties":{"IsDemo":false,"XboxConsoleGenCompatible":["ConsoleGen8"]},
+   "DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsBundle":false,"IsTrial":false}},"Availabilities":[{"Conditions":{"ClientConditions":{"AllowedPlatforms":[{"PlatformName":"Windows.Xbox"}]}}}]}]}]}`
+			}
 		case "userstats.xboxlive.com":
 			body = `{"statlistscollection":[{"stats":[{"xuid":"42","scid":"11111111-1111-4111-8111-111111111111","name":"MinutesPlayed","value":"60"}]}]}`
 			if minutesZero.Load() {
@@ -279,6 +300,11 @@ func TestBackendLifecycle(t *testing.T) {
 	if err = b.Link(ctx, "owner", "99", "p", &enabled); err != nil {
 		t.Fatal(err)
 	}
+	execSQL(`INSERT INTO games(id,title) VALUES(10,'Second')`)
+	execSQL(`UPDATE external_games SET resolved_igdb_id=10 WHERE id IN (SELECT external_game_id FROM xbox_titles WHERE title_id='100')`)
+	execSQL(`UPDATE xbox_titles SET match_level='manual' WHERE title_id='100'`)
+	refs := &fixtureStoreReferences{}
+	b.catalog = refs
 	partial.Store(true)
 	absent.Store(true)
 	if err = b.Queue(ctx, "owner"); err != nil {
@@ -288,6 +314,11 @@ func TestBackendLifecycle(t *testing.T) {
 	first, err = b.Title(ctx, "owner", "99")
 	if err != nil || *first.AchievementStatus != "partial" || *first.Earned != 1 || *first.MinutesStatus != "absent" || *first.Seconds != 3600 {
 		t.Fatal(first, err)
+	}
+	second, err := b.Title(ctx, "owner", "100")
+	latest, runErr := b.Runs(ctx, "owner")
+	if err != nil || runErr != nil || second.StoreURL == nil || second.StoreDiagnostic != "verified_fr" || *second.IGDB != 10 || refs.calls != 1 || latest[0].CatalogRequests != 1 {
+		t.Fatal("confirmed IGDB reference did not verify", second, err, runErr, refs.calls)
 	}
 	retained, err := b.Achievements(ctx, "owner", "99", 0, 10)
 	if err != nil || !strings.Contains(string(retained), "https://dlassets-ssl.xboxlive.com/synthetic") || strings.Contains(string(retained), "SPOILER") {
@@ -340,6 +371,28 @@ func TestBackendLifecycle(t *testing.T) {
 	}
 	if err = db.NewRaw("SELECT hours_played FROM progress_observations WHERE user_game_platform_id='p'").Scan(ctx, &observed); err != nil || observed != 0 {
 		t.Fatal("latest zero missing", observed, err)
+	}
+	latest, runErr = b.Runs(ctx, "owner")
+	if runErr != nil || latest[0].CatalogRequests != 0 || refs.calls != 1 {
+		t.Fatal("verified link should be reused", runErr, refs.calls)
+	}
+	b.catalog = nil
+	// Public reference values from the operator's E.3 qualification, applied
+	// to an isolated synthetic account with no real owner or credential data.
+	execSQL(`INSERT INTO games(id,title) VALUES(116200,'Back 4 Blood')`)
+	execSQL(`INSERT INTO user_games(id,user_id,game_id) VALUES('reference-game','owner',116200)`)
+	execSQL(`INSERT INTO user_game_platforms(id,user_game_id,platform,storefront) VALUES('reference-platform','reference-game','xbox-one','microsoft-store')`)
+	execSQL(`INSERT INTO external_games(id,user_id,storefront,external_id,title,resolved_igdb_id) VALUES('reference-xbox','owner','microsoft-store','reference-210179407','Back 4 Blood',116200)`)
+	execSQL(`INSERT INTO xbox_titles(account_id,title_id,external_game_id,seconds,earned,possible,score,max_score,playtime_at,achievements_at,match_level)
+  SELECT account_id,'210179407','reference-xbox',67020,15,93,220,1380,'2026-01-02T03:04:05Z','2026-01-02T03:04:05Z','manual' FROM xbox_connections WHERE user_id='owner'`)
+	if err = b.Link(ctx, "owner", "210179407", "reference-platform", &enabled); err != nil {
+		t.Fatal(err)
+	}
+	reference, err := b.Title(ctx, "owner", "210179407")
+	if err != nil || reference.IGDB == nil || *reference.IGDB != 116200 || reference.EffectiveHours == nil || fmt.Sprintf("%.2f", *reference.EffectiveHours) != "18.62" ||
+		reference.Earned == nil || *reference.Earned != 15 || *reference.Possible != 93 || *reference.Score != 220 || *reference.MaxScore != 1380 ||
+		reference.CollectionPlatform == nil || *reference.CollectionPlatform != "xbox-one" || reference.Ownership != "unknown" {
+		t.Fatal(reference, err)
 	}
 	blocked.Store(true)
 	if err = b.Queue(ctx, "owner"); err != nil {

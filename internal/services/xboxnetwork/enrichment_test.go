@@ -3,6 +3,7 @@ package xboxnetwork
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -87,5 +88,97 @@ func TestExplicitProductEvidence(t *testing.T) {
 		if got != tc.want || conflict != tc.conflict {
 			t.Fatal(tc, got, conflict)
 		}
+	}
+}
+
+func TestMediaRejectionReasonsAndRedaction(t *testing.T) {
+	const domain = "https://images-eds-ssl.xboxlive.com"
+	for _, test := range []struct{ url, reason string }{
+		{domain + "/achievement?width=32", "query_key"},
+		{domain + "/achievement?w=0", "query_value"},
+		{domain + "/achievement?w=32&w=64", "query_duplicate"},
+		{domain + "/achievement?w=%FF&h=%", "invalid_query"},
+		{domain + "/../achievement", "invalid_path"},
+		{domain + "/asset%2fother", "invalid_path"},
+		{domain + "/asset#secret", "fragment"},
+		{"https://user:secret@images-eds-ssl.xboxlive.com/asset", "userinfo"},
+		{"https://images-eds-ssl.xboxlive.com:443/asset", "port"},
+		{"https://images-eds-ssl.xboxlive.com.evil.example/asset", "domain"},
+		{"https://127.0.0.1/asset", "domain"},
+		{"https://[::1]/asset", "port"},
+		{"http://images-eds-ssl.xboxlive.com/asset", "non_https"},
+		{"/asset", "relative_url"},
+		{domain + "/" + strings.Repeat("x", 2048), "url_too_long"},
+		{domain + "/achievement?w=256", ""},
+	} {
+		got, reason := inspectAchievementURL(test.url, nil)
+		if reason != test.reason || (got != "") != (reason == "") {
+			t.Errorf("%q => %q %q, want %q", test.url, got, reason, test.reason)
+		}
+	}
+	counts := map[string]int{}
+	raw := json.RawMessage(`[{"type":"special-secret-type","url":"https://credential.example/secret-path?secret-key=secret-value&width=20"},{"type":"Icon","url":"https://images-eds-ssl.xboxlive.com/asset"}]`)
+	got := inspectAchievementMedia(raw, true, counts)
+	encoded, err := json.Marshal(counts)
+	if got.Status != "withheld" || got.URL != "" || err != nil || strings.Contains(string(encoded), "secret") || strings.Contains(string(encoded), "credential") ||
+		counts["media_key_width"] != 1 || counts["media_type_other"] != 1 || counts["media_asset_withheld"] != 1 {
+		t.Fatalf("unexpected report %v %s", got, encoded)
+	}
+}
+
+func TestStoreReferenceProductEvidence(t *testing.T) {
+	const productID = "9NNX1VVR3KNQ"
+	ref := "https://www.xbox.com/fr-FR/games/store/forza-horizon-5/" + productID
+	for _, test := range []struct {
+		links      []string
+		id, status string
+	}{
+		{[]string{ref, "https://apps.microsoft.com/detail/" + productID}, productID, "external_reference"},
+		{[]string{ref, "https://www.xbox.com/en-US/games/store/sample/9ABCDEF12345"}, "", "ambiguous_store_candidates"},
+		{[]string{"https://evil.example/redirect/" + productID, ref + "?url=http://127.0.0.1"}, "", "missing_product_id"},
+	} {
+		id, status := referenceProduct(test.links)
+		if id != test.id || status != test.status {
+			t.Fatalf("%v: %s %s", test.links, id, status)
+		}
+	}
+	// The field names mirror a public FR catalogue response. The shape here
+	// is reduced to the evidence used by the verifier.
+	const raw = `{"ProductId":"9NNX1VVR3KNQ","ProductKind":"Game","ProductType":"Game",
+	"AlternateIds":[{"IdType":"XboxTitleId","Value":"2030093255"}],
+	"LocalizedProperties":[{"ProductTitle":"Forza Horizon 5","Markets":["FR"]}],
+	"MarketProperties":[{"OriginalReleaseDate":"2021-11-09T00:00:00.0000000Z","Markets":["FR"]}],
+	"Properties":{"IsDemo":false,"XboxConsoleGenCompatible":["ConsoleGen8","ConsoleGen9"]},
+	"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsBundle":false,"IsTrial":false}},"Availabilities":[{"Conditions":{"ClientConditions":{"AllowedPlatforms":[{"PlatformName":"Windows.Xbox"},{"PlatformName":"Windows.Desktop"}]}}}]}]}`
+	for _, test := range []struct{ change, replacement, status string }{
+		{"", "", "verified_fr"},
+		{"2030093255", "99999", "catalog_identity_conflict"},
+		{"XboxTitleId", "OtherIdentity", "store_candidate_unconfirmed"},
+		{"Forza Horizon 5", "Forza Horizon 5 Deluxe", "catalog_edition_conflict"},
+		{"2021-11-09", "2020-11-09", "catalog_edition_conflict"},
+		{`"IsTrial":false`, `"IsTrial":true`, "catalog_edition_conflict"},
+		{"Windows.Desktop", "Windows.Mobile", "catalog_platform_conflict"},
+	} {
+		var product catalogProduct
+		data := strings.Replace(raw, test.change, test.replacement, 1)
+		if err := json.Unmarshal([]byte(data), &product); err != nil {
+			t.Fatal(err)
+		}
+		status := product.validateReference(storeEvidence{TitleID: "2030093255", Name: "Forza Horizon 5", Category: "game", Year: "2021", Platforms: []string{"xbox-one", "xbox-series", "pc-windows"}})
+		if status != test.status {
+			t.Errorf("%+v => %s", test, status)
+		}
+	}
+}
+
+func TestUnknownOriIsReviewOnly(t *testing.T) {
+	name := "Ori and the Blind Forest: Definitive Edition"
+	level, candidates := rankMatches(name, "unknown", "2016", []string{"xbox-one"}, []candidate{
+		{ID: 1, Name: "Ori and the Blind Forest", Year: "2015", Platforms: []int{49}},
+		{ID: 2, Name: name, Year: "2016", Platforms: []int{49}},
+		{ID: 3, Name: name, Year: "2016", Platforms: []int{6}},
+	}, 2)
+	if level != "probable" || len(candidates) != 1 || candidates[0].ID != 2 {
+		t.Fatal(level, candidates)
 	}
 }

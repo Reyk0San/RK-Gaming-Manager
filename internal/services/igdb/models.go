@@ -35,6 +35,8 @@ type twitchTokenResponse struct {
 
 // igdbGameResponse represents a single game from the IGDB API.
 type igdbGameResponse struct {
+	Websites           []igdbExternalLink    `json:"websites"`
+	ExternalGames      []igdbExternalLink    `json:"external_games"`
 	AlternativeNames   []igdbNamedItem       `json:"alternative_names"`
 	GameType           struct{ Type string } `json:"game_type"`
 	ID                 int                   `json:"id"`
@@ -51,6 +53,10 @@ type igdbGameResponse struct {
 	GameModes          []igdbNamedItem       `json:"game_modes"`
 	Themes             []igdbNamedItem       `json:"themes"`
 	PlayerPerspectives []igdbNamedItem       `json:"player_perspectives"`
+}
+
+type igdbExternalLink struct {
+	URL string `json:"url"`
 }
 
 type igdbCover struct {

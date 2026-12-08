@@ -26,6 +26,7 @@ type observation struct {
 	Secret         bool       `json:"secret"`
 	At             *time.Time `json:"unlocked_at,omitempty"`
 	Points         int        `json:"gamerscore"`
+	MediaReason    string     `json:"media_reason,omitempty"`
 	MediaStatus    string     `json:"media_status"`
 	RarityStatus   string     `json:"rarity_status"`
 	ImageURL       string     `json:"image_url,omitempty"`
@@ -77,7 +78,8 @@ func achievement(raw json.RawMessage, title string) (observation, bool) {
 		}
 	}
 	o.Rarity, o.RarityCategory, o.RarityStatus = achievementRarity(a.Rarity)
-	o.ImageURL, o.MediaStatus = achievementMedia(a.MediaAssets, o.Secret && !o.Unlocked)
+	media := inspectAchievementMedia(a.MediaAssets, o.Secret && !o.Unlocked, nil)
+	o.ImageURL, o.MediaStatus, o.MediaReason = media.URL, media.Status, media.Reason
 	return o, true
 }
 func (b *Backend) step(ctx context.Context, tx bun.Tx, c activeConnection, header string, w workItem) (int, string, time.Duration, error) {
@@ -404,7 +406,7 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 	}
 	if _, err = tx.NewRaw(`INSERT INTO xbox_sync_work(run_id,kind,title_id)
  SELECT ?,'store',t.title_id FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id WHERE t.account_id=? AND t.title_id=?
- AND e.store_link IS NULL AND e.source_metadata->>'product_id' IS NOT NULL ON CONFLICT DO NOTHING`, w.RunID, c.AccountID, id).Exec(ctx); err != nil {
+ AND e.store_link IS NULL AND (e.source_metadata->>'product_id' IS NOT NULL OR (t.match_level='manual' AND e.resolved_igdb_id IS NOT NULL)) ON CONFLICT DO NOTHING`, w.RunID, c.AccountID, id).Exec(ctx); err != nil {
 		return "", err
 	}
 	if scid != nil {

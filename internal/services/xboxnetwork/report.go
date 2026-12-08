@@ -56,6 +56,17 @@ func (r Report) failure(name string, code int, err error) {
 	r.record(name, code, status, detail)
 }
 
+type qualificationTitleKey struct{}
+
+// QualifyTitle samples the requested Xbox Title ID without returning it in
+// the report. An empty selection uses the first available achievement title.
+func QualifyTitle(ctx context.Context, id, title string, show func(string, string) error) (Report, error) {
+	if title != "" && !numericClaim.MatchString(title) {
+		return newReport(), errors.New("invalid Xbox title selection")
+	}
+	return Qualify(context.WithValue(ctx, qualificationTitleKey{}, title), id, show)
+}
+
 func Qualify(ctx context.Context, id string, show func(string, string) error) (Report, error) {
 	r := newReport()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)

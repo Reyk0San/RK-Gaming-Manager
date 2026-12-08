@@ -11,10 +11,14 @@ import (
 
 func newXboxAccessCheck() *cobra.Command {
 	var full, diagnose bool
+	var titleID string
 	command := &cobra.Command{
 		Use: "xbox-access-check", Short: "Check Microsoft device authorization and retail Xbox profile access for your own client ID",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if titleID != "" && !full {
+				return fmt.Errorf("--title-id requires --full")
+			}
 			if diagnose {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(xboxnetwork.DiagnoseNetwork(cmd.Context()))
 			}
@@ -23,7 +27,7 @@ func newXboxAccessCheck() *cobra.Command {
 				return err
 			}
 			if full {
-				report, err := xboxnetwork.Qualify(cmd.Context(), os.Getenv("RK_XBOX_CLIENT_ID"), show)
+				report, err := xboxnetwork.QualifyTitle(cmd.Context(), os.Getenv("RK_XBOX_CLIENT_ID"), titleID, show)
 				if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(report); writeErr != nil {
 					return writeErr
 				}
@@ -37,6 +41,7 @@ func newXboxAccessCheck() *cobra.Command {
 			return nil
 		},
 	}
+	command.Flags().StringVar(&titleID, "title-id", "", "Sample achievements for this Xbox Title ID with --full")
 	command.Flags().BoolVar(&full, "full", false, "Probe delegated services and write an anonymized JSON report to stdout")
 	command.Flags().BoolVar(&diagnose, "diagnose-network", false, "Check DNS, TCP, TLS and Microsoft HTTP reachability without signing in")
 	command.MarkFlagsMutuallyExclusive("diagnose-network", "full")

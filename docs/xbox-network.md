@@ -244,3 +244,33 @@ The E.2 operator recovered 59 distinct Title IDs, 44 complete achievement snapsh
 5. The E.3 migration adds nullable diagnostics and projection timestamps. Existing observations retain their stored collection fields until the next eligible projection repairs the timestamp. The migration backfills Xbox One from existing Durango evidence. The down script removes E.3 columns and retains normalized platform evidence and existing Store links. Stop the worker and restore the pre-upgrade dump with the old image, storage and key if the rollback must restore the exact E.2 state. Reauthorize if remote refresh rotation invalidated the backed-up credential.
 
 See the [retail payload audit](xbox-network-api-audit.md#e3-audit-of-the-qualified-retail-payloads) for fields and limits.
+
+## E.3.1 qualification on TrueNAS SCALE
+
+The operator qualified E.3 at `0c32b79e8f28e48b1ca6d586b7414f734abd4abd`. Both runs had 59 titles, 44 complete snapshots, 3,103 achievement entries, 43 usable playtimes and 16 unavailable. There were 393 locked secrets, 48 probable IGDB matches, two manual associations, nine titles without candidates and two platform conflicts. Xbox data requests remained 114 per run. The first run took 147 seconds and the second 77. There were no failed tasks, pending tasks or definitive/recoverable HTTP errors. TitleHub coverage remained unknown. The operator saw 3,103 rejected media entries, no rarity fields and no Store catalogue request. The latter follows from 57 missing Product IDs and two platform conflicts in the E.3 decision path.
+
+### Build and collect the E.3.1 evidence
+
+1. Save the exact E.3 image digest, Compose configuration, storage and verified PostgreSQL dump for `rk-xbox-test`. Use the test stack and an operator-owned Microsoft registration. From the reviewed repository root build both local images.
+
+   ```sh
+   docker build -t rk-gaming-manager:e3.1 .
+   docker build -f deploy/docker/Dockerfile.xbox-access-check --target qualifier -t rk-xbox-check:e3.1 .
+   ```
+
+2. Complete Device Flow in a private terminal. Set the public test registration ID in the terminal environment and pass it by name. Redirect only stdout to a private file. The report keeps the selected Title ID and one-time challenge out of the JSON. Use the actual Title ID reported for DOOM Eternal in the test stack.
+
+   ```sh
+   umask 077
+   docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges \
+     -e RK_XBOX_CLIENT_ID rk-xbox-check:e3.1 --full --title-id 210179407 > back-4-blood.json
+   docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges \
+     -e RK_XBOX_CLIENT_ID rk-xbox-check:e3.1 --full --title-id "${doom_eternal_title_id}" > doom-eternal.json
+   ```
+
+3. Inspect the achievement report counts for host, scheme, query-key names, type, rejection reason, accepted and withheld. Inspect `metadata_diagnostics.media_reasons` on the title after a completed E.3.1 snapshot. If there are still rejections, retain the aggregate labels for the next review. Verify masked name, description and illustration of a locked secret. Verify that rarity remains unknown when the field is absent. The public catalogue probe and fixture tests are independent of this authenticated validation.
+4. Run two syncs and compare the five reference games. Inspect `store_diagnostic`, `store_checked_at` and `catalog_requests` for direct, corroborated, ambiguous and unavailable outcomes. Missing external references, invalid identities, edition conflicts and platform conflicts remain unresolved. Negative checks reuse the stored result for seven days from the same evidence key. An IGDB lookup error is retried after one hour. Repeated links and unchanged eligible evidence do not cause repeated catalogue requests during the cache window. Already verified links are retained. The limiter continues to honor Microsoft 429 responses.
+5. Verify the Grounded manual mapping, the two platform conflicts, separate Battlefield 6 and Dead Cells Title IDs, and review-only Ori suggestions. On Back 4 Blood check the observed and projected dates, suspension, immediate reactivation, manual zero and restoration. The E.3 observations were 67,020 seconds or 18.62 h, 15/93 achievements and 220/1380 Gamerscore. Treat later account measurements as live values.
+6. E.3.1 requires no schema migration. To roll back, stop the test stack's application and workers and restore the pinned E.3 image. The database, credentials and snapshots remain readable by E.3. E.3.1-added JSON diagnostics may remain until a snapshot is replaced. Restore the verified pre-upgrade dump, storage snapshot and original key when an exact replay of the prior state is required. If the restored refresh grant has since rotated remotely, reconnect through Device Flow on the isolated stack.
+
+[Audit and evidence hierarchy](xbox-network-api-audit.md#e31-observed-limits-and-evidence)

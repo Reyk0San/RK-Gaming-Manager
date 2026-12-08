@@ -14,7 +14,7 @@ import (
 	"github.com/uptrace/bun"
 )
 
-const matchKeySQL = `jsonb_build_array(e.title,t.category,t.platforms,t.platform_conflict,e.source_metadata->>'product_id',e.source_metadata->>'release_year')::text`
+const matchKeySQL = `(jsonb_build_array(e.title,t.category,t.platforms,t.platform_conflict,e.source_metadata->>'product_id',e.source_metadata->>'release_year') || CASE WHEN t.category='unknown' THEN '["review_unknown"]'::jsonb ELSE '[]'::jsonb END)::text`
 
 var demoName = regexp.MustCompile(`(?i)\bdemo\b`)
 var previewName = regexp.MustCompile(`(?i)\bgame preview\b`)
@@ -86,7 +86,7 @@ func compatibleProductType(category, gameType string) bool {
 func rankMatches(name, category, year string, platforms []string, hits []candidate, confirmed int) (string, []candidate) {
 	result := []candidate{}
 	ids := map[string]int{"xbox-one": 49, "xbox-series": 169, "pc-windows": 6}
-	if category != "game" && category != "demo" && category != "game_preview" {
+	if category != "game" && category != "demo" && category != "game_preview" && category != "unknown" {
 		return "none", result
 	}
 	for _, h := range hits {
@@ -135,7 +135,7 @@ func rankMatches(name, category, year string, platforms []string, hits []candida
 		exactEdition := h.Alias == "" && strings.EqualFold(name, h.Name)
 		allPlatforms := len(platforms) > 0 && !slices.ContainsFunc(platforms, func(p string) bool { return !slices.Contains(h.Platforms, ids[p]) })
 		sameRelease := year != "" && year == h.Year && exactEdition
-		if allPlatforms && h.Alias == "" && (confirmed == h.ID || sameRelease) {
+		if category != "unknown" && allPlatforms && h.Alias == "" && (confirmed == h.ID || sameRelease) {
 			return "certain", result
 		}
 		return "probable", result
@@ -170,7 +170,7 @@ func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w wo
 	}
 	hits := []candidate{}
 	fullSearch := false
-	if len(platforms) > 0 && title.Category != "application" && title.Category != "unknown" {
+	if len(platforms) > 0 && title.Category != "application" {
 		var rows []struct {
 			ID        int
 			Title     string

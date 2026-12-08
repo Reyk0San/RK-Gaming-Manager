@@ -92,7 +92,7 @@ const titleSelect = `SELECT t.title_id AS id,e.id AS external,e.title AS name,e.
 CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN coalesce(t.store_diagnostic,'existing_link')
  WHEN e.source_metadata->>'product_conflict'='true' THEN 'ambiguous_product_ids'
  WHEN t.platform_conflict THEN 'platform_conflict'
- WHEN e.source_metadata->>'product_id' IS NULL THEN 'missing_product_id'
+ WHEN e.source_metadata->>'product_id' IS NULL THEN CASE WHEN t.store_checked_product LIKE 'igdb:%' AND e.resolved_igdb_id IS NOT NULL THEN coalesce(t.store_diagnostic,'missing_product_id') ELSE 'missing_product_id' END
  WHEN t.store_checked_product IS DISTINCT FROM e.source_metadata->>'product_id' THEN 'not_checked'
  ELSE coalesce(t.store_diagnostic,'not_checked') END store_diagnostic,t.store_checked_at,t.platform_conflict,
  linked.collection_platform,linked.projected_at,linked.manual_updated_at,t.category,to_json(t.raw_devices) AS raw_devices,CASE WHEN e.resolved_igdb_id IS NOT NULL AND t.match_level<>'certain' THEN 'manual' ELSE t.match_level END match_level,t.candidates,linked.sync_enabled,to_json(t.platforms) AS platforms,linked.manual_hours,linked.effective_hours,t.last_attempt_at,t.playtime_at,t.achievements_at,t.seconds,CASE WHEN t.minutes_status='observed_zero' THEN 'observed' WHEN left(t.minutes_status,8)='invalid_' THEN 'invalid' ELSE t.minutes_status END minutes_status,coalesce(t.minutes_status,CASE WHEN t.scid IS NULL OR t.scid_conflict THEN 'unavailable' END) minutes_diagnostic,t.achievement_status,t.earned,t.possible,t.score,t.max_score,100.0*t.earned/nullif(t.possible,0) AS percent FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id JOIN external_games e ON e.id=t.external_game_id AND e.user_id=c.user_id
@@ -117,8 +117,9 @@ func (b *Backend) Achievements(ctx context.Context, user, id string, offset, lim
  'endpoint',CASE WHEN t.achievement_status IN ('complete','partial') THEN t.achievement_status
  WHEN t.achievement_status IS NOT NULL THEN 'unavailable' END,
  'media',(SELECT jsonb_object_agg(status,n) FROM (SELECT coalesce(item->>'media_status','unmeasured') status,count(*) n FROM jsonb_array_elements(t.achievements) item GROUP BY 1) m),
+ 'media_reasons',(SELECT jsonb_object_agg(reason,n) FROM (SELECT item->>'media_reason' reason,count(*) n FROM jsonb_array_elements(t.achievements) item WHERE item->>'media_reason' IS NOT NULL GROUP BY 1) m),
  'rarity',(SELECT jsonb_object_agg(status,n) FROM (SELECT coalesce(item->>'rarity_status','unmeasured') status,count(*) n FROM jsonb_array_elements(t.achievements) item GROUP BY 1) r)),
- 'items',coalesce((SELECT jsonb_agg((p.item - 'media_status' - 'rarity_status') ORDER BY p.n) FROM (SELECT item,n FROM jsonb_array_elements(t.achievements) WITH ORDINALITY AS a(item,n) ORDER BY n LIMIT ? OFFSET ?) p),'[]')) FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id WHERE c.user_id=? AND t.title_id=?`, limit, offset, user, id).Scan(ctx, &value)
+ 'items',coalesce((SELECT jsonb_agg((p.item - 'media_status' - 'media_reason' - 'rarity_status') ORDER BY p.n) FROM (SELECT item,n FROM jsonb_array_elements(t.achievements) WITH ORDINALITY AS a(item,n) ORDER BY n LIMIT ? OFFSET ?) p),'[]')) FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id WHERE c.user_id=? AND t.title_id=?`, limit, offset, user, id).Scan(ctx, &value)
 	return json.RawMessage(value), err
 }
 func (b *Backend) Link(ctx context.Context, user, title, platform string, enabled *bool) error {
