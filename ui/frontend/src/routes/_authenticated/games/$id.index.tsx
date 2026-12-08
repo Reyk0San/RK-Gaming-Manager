@@ -125,7 +125,7 @@ function MoveToLibraryDialog({
   const [detail, setDetail] = React.useState<PlatformDetail>({
     ownershipStatus: OwnershipStatus.OWNED,
     acquiredDate: '',
-    hoursPlayed: 0,
+    hoursPlayed: undefined,
   });
   const [error, setError] = React.useState<string | null>(null);
 
@@ -142,7 +142,7 @@ function MoveToLibraryDialog({
       platform: s.platform,
       storefront: s.storefront,
       ownershipStatus: detail.ownershipStatus,
-      hoursPlayed: detail.hoursPlayed > 0 ? detail.hoursPlayed : undefined,
+      hoursPlayed: detail.hoursPlayed,
       acquiredDate: detail.acquiredDate !== '' ? detail.acquiredDate : undefined,
     }));
 
@@ -644,6 +644,16 @@ export function GameDetailPage() {
                       <PlatformPlaytime
                         platform={platform}
                         onRestore={() => restorePlaytime(platform.id)}
+                        onSaveManual={async (hoursPlayed) => {
+                          await updatePlatform.mutateAsync(
+                            {
+                              userGameId: gameId,
+                              platformAssociationId: platform.id,
+                              data: { hoursPlayed },
+                            },
+                            { onError: () => toast.error('Could not save manual playtime') },
+                          );
+                        }}
                         formatDateTime={formatDateTime}
                         disabled={updatePlatform.isPending}
                       />

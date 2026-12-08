@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/drzero42/nexorious/internal/services/igdb"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 )
 
 type Backend struct {
+	catalog  *igdb.Client
 	db       *bun.DB
 	cipher   *crypto.Encrypter
 	client   *http.Client
@@ -33,7 +35,8 @@ func NewBackend(db *bun.DB, cipher *crypto.Encrypter, cfg *config.Config) *Backe
 	}
 	return &Backend{db: db, cipher: cipher, client: secureClient(), id: cfg.XboxClientID, batch: min(32, max(1, cfg.XboxBatchSize)), interval: interval}
 }
-func (b *Backend) Enabled() bool { return clientIDPattern.MatchString(b.id) && b.cipher != nil }
+func (b *Backend) SetCatalog(c *igdb.Client) { b.catalog = c }
+func (b *Backend) Enabled() bool             { return clientIDPattern.MatchString(b.id) && b.cipher != nil }
 
 type Profile struct {
 	Gamertag   string  `json:"gamertag,omitempty"`

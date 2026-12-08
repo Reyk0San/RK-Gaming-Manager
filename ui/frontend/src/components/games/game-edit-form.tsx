@@ -64,7 +64,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
   const [hoursOverrides, setHoursOverrides] = useState<Record<string, number | null | undefined>>(
     {},
   );
-  const changeHoursOverride = (key: string, value: number | null) => {
+  const changeHoursOverride = (key: string, value: number | null | undefined) => {
     setHoursOverrides((previous) => ({ ...previous, [key]: value }));
   };
   const [platformOwnership, setPlatformOwnership] = useState<

@@ -62,7 +62,19 @@ func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
 		if e != nil {
 			return nil, e
 		}
-		return b.Titles(c.Request().Context(), u, o, l)
+		category := c.QueryParam("category")
+		switch category {
+		case "", "game", "demo", "game_preview", "application", "unknown":
+		default:
+			return nil, echo.NewHTTPError(400, "invalid title category")
+		}
+		level := c.QueryParam("review")
+		switch level {
+		case "", "none", "ambiguous", "probable":
+		default:
+			return nil, echo.NewHTTPError(400, "invalid review filter")
+		}
+		return b.Titles(c.Request().Context(), u, o, l, category, level)
 	}))
 	g.GET("/titles/:title", handle(200, func(c *echo.Context, u string) (any, error) {
 		return b.Title(c.Request().Context(), u, c.Param("title"))
@@ -74,7 +86,24 @@ func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
 		}
 		return b.Achievements(c.Request().Context(), u, c.Param("title"), o, l)
 	}))
+	g.PUT("/titles/:title/match", handle(204, func(c *echo.Context, u string) (any, error) {
+		var in struct {
+			ID int `json:"igdb_id"`
+		}
+		if err := c.Bind(&in); err != nil || in.ID <= 0 {
+			return nil, echo.NewHTTPError(400, "invalid IGDB candidate")
+		}
+		return nil, b.Approve(c.Request().Context(), u, c.Param("title"), in.ID)
+	}))
 	g.PUT("/titles/:title/platforms/:platform", handle(204, func(c *echo.Context, u string) (any, error) {
-		return nil, b.Link(c.Request().Context(), u, c.Param("title"), c.Param("platform"))
+		var in struct {
+			Enabled *bool `json:"sync_from_source"`
+		}
+		if c.Request().ContentLength != 0 {
+			if err := c.Bind(&in); err != nil {
+				return nil, echo.NewHTTPError(400, "invalid projection preference")
+			}
+		}
+		return nil, b.Link(c.Request().Context(), u, c.Param("title"), c.Param("platform"), in.Enabled)
 	}))
 }

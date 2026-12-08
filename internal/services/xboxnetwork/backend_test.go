@@ -53,12 +53,12 @@ func TestBackendLifecycle(t *testing.T) {
 	}
 	execSQL(`INSERT INTO users(id,username,password_hash) VALUES ('owner','owner','x'),('other','other','x')`)
 	execSQL(`INSERT INTO external_games(id,user_id,storefront,external_id,title) VALUES('steam-ref','owner','steam','42','Steam')`)
-	execSQL(`INSERT INTO games(id,title) VALUES(9,'Library game')`)
+	execSQL(`INSERT INTO games(id,title,igdb_platform_ids) VALUES(9,'First','[49,169,6]')`)
 	execSQL(`INSERT INTO user_games(id,user_id,game_id) VALUES('ug','owner',9)`)
 	execSQL(`INSERT INTO user_game_platforms(id,user_game_id,platform,storefront,hours_played) VALUES('p','ug','xbox-one','microsoft-store',0)`)
 	execSQL(`INSERT INTO progress_manual_overrides(user_game_platform_id,hours_played) VALUES('p',0)`)
-	for _, direction := range []string{"down", "up"} {
-		raw, e := migrations.FS.ReadFile("20261029000004_xbox_network." + direction + ".sql")
+	for _, name := range []string{"05_xbox_diagnostics.down", "04_xbox_network.down", "04_xbox_network.up", "05_xbox_diagnostics.up"} {
+		raw, e := migrations.FS.ReadFile("202610290000" + name + ".sql")
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -70,6 +70,7 @@ func TestBackendLifecycle(t *testing.T) {
 	}
 	key, _ := crypto.NewEncrypter(strings.Repeat("x", 32))
 	b := NewBackend(db, key, &config.Config{XboxClientID: "11111111-1111-4111-8111-111111111111", XboxBatchSize: 20})
+	var minutesZero atomic.Bool
 	var refreshes atomic.Int32
 	var partial, blocked, switchUser, absent, delayConsent, rateLimited, revoked atomic.Bool
 	consentStarted, allowConsent := make(chan struct{}), make(chan struct{})
@@ -134,6 +135,9 @@ func TestBackendLifecycle(t *testing.T) {
 			}
 		case "userstats.xboxlive.com":
 			body = `{"statlistscollection":[{"stats":[{"xuid":"42","scid":"11111111-1111-4111-8111-111111111111","name":"MinutesPlayed","value":"60"}]}]}`
+			if minutesZero.Load() {
+				body = strings.Replace(body, `"value":"60"`, `"value":"0"`, 1)
+			}
 			if absent.Load() {
 				body = `{"statlistscollection":[]}`
 			}
@@ -203,7 +207,7 @@ func TestBackendLifecycle(t *testing.T) {
 	start()
 	execSQL(`UPDATE xbox_authorizations SET poll_at=now()`)
 	tick()
-	rows, err := b.Titles(ctx, "owner", 0, 10)
+	rows, err := b.Titles(ctx, "owner", 0, 10, "", "")
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("union: %v %v", rows, err)
 	}
@@ -231,7 +235,36 @@ func TestBackendLifecycle(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].Status != "partial" || runs[0].TitlesProcessed != 2 {
 		t.Fatal(runs, err)
 	}
-	if err = b.Link(ctx, "owner", "99", "p"); err != nil {
+	review, err := b.Titles(ctx, "owner", 0, 10, "game", "probable")
+	if err != nil || len(review) != 1 || review[0].ID != "99" {
+		t.Fatal(review, err)
+	}
+	if err = b.Approve(ctx, "other", "99", 9); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("cross-account approval", err)
+	}
+	if err = b.Approve(ctx, "owner", "99", 99); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("unoffered candidate", err)
+	}
+	if err = b.Approve(ctx, "owner", "99", 9); err != nil {
+		t.Fatal(err)
+	}
+	var summary map[string]any
+	if err = json.Unmarshal(runs[0].Summary, &summary); err != nil || summary["discovered"] != float64(2) || summary["new"] != float64(2) || summary["achievements_complete"] != float64(2) || summary["discovery_coverage"] != "unknown" || runs[0].Execution != "finished" {
+		t.Fatal(summary, err)
+	}
+	if err = b.Link(ctx, "owner", "99", "p", nil); err != nil {
+		t.Fatal(err)
+	}
+	var projected int
+	if err = db.NewRaw("SELECT count(*) FROM progress_observations WHERE user_game_platform_id='p'").Scan(ctx, &projected); err != nil || projected != 0 {
+		t.Fatal("disabled projection", err, projected)
+	}
+	enabled := true
+	if err = b.Link(ctx, "owner", "99", "p", &enabled); err != nil {
+		t.Fatal(err)
+	}
+	enabled = false
+	if err = b.Link(ctx, "owner", "99", "p", &enabled); err != nil {
 		t.Fatal(err)
 	}
 	partial.Store(true)
@@ -255,6 +288,42 @@ func TestBackendLifecycle(t *testing.T) {
 	result, _, e := ctr.Exec(ctx, []string{"sh", "-ec", "pg_dump -U rk -Fc rk -f /tmp/rk.dump && createdb -U rk restored && pg_restore --exit-on-error -U rk -d restored /tmp/rk.dump && test \"$(psql -U rk -d restored -Atc 'SELECT count(*) FROM xbox_titles WHERE earned=1 AND seconds=3600')\" = 1"})
 	if e != nil || result != 0 {
 		t.Fatalf("backup round trip: %d %v", result, e)
+	}
+	// Rehearse the diagnostics migration with historical Xbox, Steam and
+	// manual data in place, independently of the fresh-schema migration.
+	for _, direction := range []string{"down", "up"} {
+		raw, err := migrations.FS.ReadFile("20261029000005_xbox_diagnostics." + direction + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		execSQL(string(raw))
+		var preserved bool
+		err = db.NewRaw(`SELECT EXISTS(SELECT 1 FROM xbox_titles WHERE title_id='99' AND earned=1 AND seconds=3600)
+		  AND EXISTS(SELECT 1 FROM external_games WHERE id='steam-ref')
+		  AND EXISTS(SELECT 1 FROM progress_manual_overrides WHERE user_game_platform_id='p' AND hours_played=0)`).Scan(ctx, &preserved)
+		if err != nil || !preserved {
+			t.Fatal("historical progress after "+direction, err)
+		}
+	}
+	absent.Store(false)
+	minutesZero.Store(true)
+	if err = b.Queue(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	first, err = b.Title(ctx, "owner", "99")
+	if err != nil || first.MinutesDiagnostic == nil || *first.MinutesDiagnostic != "observed_zero" || *first.MinutesStatus != "observed" || *first.Seconds != 0 {
+		t.Fatal(first, err)
+	}
+	if err = db.NewRaw("SELECT hours_played FROM progress_observations WHERE user_game_platform_id='p'").Scan(ctx, &observed); err != nil || observed != 1 {
+		t.Fatal("disabled platform changed", observed, err)
+	}
+	enabled = true
+	if err = b.Link(ctx, "owner", "99", "p", &enabled); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.NewRaw("SELECT hours_played FROM progress_observations WHERE user_game_platform_id='p'").Scan(ctx, &observed); err != nil || observed != 0 {
+		t.Fatal("latest zero missing", observed, err)
 	}
 	blocked.Store(true)
 	if err = b.Queue(ctx, "owner"); err != nil {
@@ -317,10 +386,10 @@ func TestBackendMinutesAndRetryBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		value, status string
 		seconds       int64
-	}{{"0", "observed", 0}, {"17", "observed", 1020}, {"-1", "invalid", 0}, {"NaN", "invalid", 0}, {"9223372036854775807", "invalid", 0}} {
+	}{{"0", "observed_zero", 0}, {"17", "observed", 1020}, {"-1", "invalid_negative", 0}, {"NaN", "invalid_conversion", 0}, {"9223372036854775807", "invalid_range", 0}} {
 		raw := fmt.Sprintf(`{"statlistscollection":[{"stats":[{"xuid":"42","scid":"abc","name":"MinutesPlayed","value":%q}]}]}`, tc.value)
 		n, status := parseMinutes(json.RawMessage(raw), "42", "abc")
-		if tc.status != status || status == "observed" && (n == nil || *n != tc.seconds) || status != "observed" && n != nil {
+		if tc.status != status || strings.HasPrefix(status, "observed") && (n == nil || *n != tc.seconds) || !strings.HasPrefix(status, "observed") && n != nil {
 			t.Fatal(tc.value, status)
 		}
 	}

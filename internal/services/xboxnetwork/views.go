@@ -31,19 +31,22 @@ func (b *Backend) State(ctx context.Context, user string) (ConnectionState, erro
 }
 
 type RunView struct {
-	ID              string          `json:"id"`
-	Status          string          `json:"status"`
-	StartedAt       time.Time       `json:"started_at"`
-	FinishedAt      *time.Time      `json:"finished_at"`
-	Requests        int             `json:"requests"`
-	TitlesProcessed int             `json:"titles_processed"`
-	Issues          json.RawMessage `json:"issues"`
-	Pending         int             `json:"pending"`
+	ID                string          `json:"id"`
+	Execution         string          `json:"execution"`
+	Status            string          `json:"status"`
+	StartedAt         time.Time       `json:"started_at"`
+	FinishedAt        *time.Time      `json:"finished_at"`
+	Requests          int             `json:"requests"`
+	TitlesProcessed   int             `json:"titles_processed"`
+	Issues            json.RawMessage `json:"issues"`
+	Summary           json.RawMessage `json:"summary"`
+	RecoverableErrors int             `json:"recoverable_errors"`
+	Pending           int             `json:"pending"`
 }
 
 func (b *Backend) Runs(ctx context.Context, user string) ([]RunView, error) {
 	rows := []RunView{}
-	err := b.db.NewRaw(`SELECT r.id,r.status,r.started_at,r.finished_at,r.requests,r.titles_processed,r.issues,(SELECT count(*) FROM xbox_sync_work w WHERE w.run_id=r.id AND r.status='running' AND NOT done) pending FROM xbox_sync_runs r JOIN xbox_connections c ON c.account_id=r.account_id WHERE c.user_id=? ORDER BY r.started_at DESC LIMIT 20`, user).Scan(ctx, &rows)
+	err := b.db.NewRaw(`SELECT r.id,r.status,CASE WHEN r.status='cancelled' THEN 'cancelled' WHEN r.issues->>'credentials'='reauth_required' THEN 'reauth_required' WHEN r.status='running' THEN 'running' WHEN r.summary IS NOT NULL OR r.status='complete' THEN 'finished' WHEN r.status='failed' OR r.issues->>'service' IS NOT NULL THEN 'stopped' ELSE 'unknown' END execution,r.started_at,r.finished_at,r.requests,r.titles_processed,r.issues,r.summary,r.recoverable_errors,(SELECT count(*) FROM xbox_sync_work w WHERE w.run_id=r.id AND r.status='running' AND NOT done) pending FROM xbox_sync_runs r JOIN xbox_connections c ON c.account_id=r.account_id WHERE c.user_id=? ORDER BY r.started_at DESC LIMIT 20`, user).Scan(ctx, &rows)
 	return rows, err
 }
 
@@ -55,12 +58,19 @@ type TitleView struct {
 	Activity          bool            `json:"from_activity"`
 	AchievementTitle  bool            `json:"from_achievements"`
 	Ownership         string          `json:"commercial_ownership"`
+	StoreURL          *string         `json:"store_url"`
+	Category          string          `json:"category"`
+	RawDevices        json.RawMessage `json:"raw_devices"`
+	MatchLevel        string          `json:"match_level"`
+	Candidates        json.RawMessage `json:"match_candidates"`
+	SyncEnabled       *bool           `json:"sync_from_source"`
 	Platforms         json.RawMessage `json:"reported_platforms"`
 	ManualHours       *float64        `json:"manual_hours"`
 	EffectiveHours    *float64        `json:"effective_hours"`
 	PlaytimeAt        *time.Time      `json:"playtime_at"`
 	AchievementsAt    *time.Time      `json:"achievements_at"`
 	Seconds           *int64          `json:"observed_seconds"`
+	MinutesDiagnostic *string         `json:"minutes_diagnostic"`
 	MinutesStatus     *string         `json:"minutes_status"`
 	AchievementStatus *string         `json:"achievement_status"`
 	Earned            *int            `json:"unlocked"`
@@ -70,14 +80,14 @@ type TitleView struct {
 	Percent           *float64        `json:"percent"`
 }
 
-const titleSelect = `SELECT t.title_id AS id,e.id AS external,e.title AS name,e.resolved_igdb_id AS igdb,t.activity,t.achievement_title,'unknown' AS ownership,to_json(t.platforms) AS platforms,linked.manual_hours,linked.effective_hours,t.playtime_at,t.achievements_at,t.seconds,t.minutes_status,t.achievement_status,t.earned,t.possible,t.score,t.max_score,100.0*t.earned/nullif(t.possible,0) AS percent FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id JOIN external_games e ON e.id=t.external_game_id AND e.user_id=c.user_id
-LEFT JOIN LATERAL (SELECT max(m.hours_played) manual_hours,max(p.hours_played) effective_hours FROM user_game_platforms p
+const titleSelect = `SELECT t.title_id AS id,e.id AS external,e.title AS name,e.resolved_igdb_id AS igdb,t.activity,t.achievement_title,'unknown' AS ownership,CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN 'https://www.xbox.com/fr-FR/games/store/-/' || upper(e.store_link) END store_url,t.category,to_json(t.raw_devices) AS raw_devices,CASE WHEN e.resolved_igdb_id IS NOT NULL AND t.match_level<>'certain' THEN 'manual' ELSE t.match_level END match_level,t.candidates,linked.sync_enabled,to_json(t.platforms) AS platforms,linked.manual_hours,linked.effective_hours,t.playtime_at,t.achievements_at,t.seconds,CASE WHEN t.minutes_status='observed_zero' THEN 'observed' WHEN left(t.minutes_status,8)='invalid_' THEN 'invalid' ELSE t.minutes_status END minutes_status,coalesce(t.minutes_status,CASE WHEN t.scid IS NULL OR t.scid_conflict THEN 'unavailable' END) minutes_diagnostic,t.achievement_status,t.earned,t.possible,t.score,t.max_score,100.0*t.earned/nullif(t.possible,0) AS percent FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id JOIN external_games e ON e.id=t.external_game_id AND e.user_id=c.user_id
+LEFT JOIN LATERAL (SELECT bool_and(p.sync_from_source) sync_enabled,max(m.hours_played) manual_hours,max(p.hours_played) effective_hours FROM user_game_platforms p
 JOIN user_games g ON g.id=p.user_game_id AND g.user_id=c.user_id LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id=p.id
 WHERE p.external_game_id=e.id AND p.storefront='microsoft-store' HAVING count(*)=1) linked ON true WHERE c.user_id=?`
 
-func (b *Backend) Titles(ctx context.Context, user string, offset, limit int) ([]TitleView, error) {
+func (b *Backend) Titles(ctx context.Context, user string, offset, limit int, category, level string) ([]TitleView, error) {
 	rows := []TitleView{}
-	err := b.db.NewRaw(titleSelect+" ORDER BY e.title,t.title_id LIMIT ? OFFSET ?", user, limit, offset).Scan(ctx, &rows)
+	err := b.db.NewRaw(titleSelect+" AND (?='' OR t.category=?) AND (?='' OR (e.resolved_igdb_id IS NULL AND t.match_level=?)) ORDER BY e.title,t.title_id LIMIT ? OFFSET ?", user, category, category, level, level, limit, offset).Scan(ctx, &rows)
 	return rows, err
 }
 func (b *Backend) Title(ctx context.Context, user, id string) (TitleView, error) {
@@ -90,7 +100,7 @@ func (b *Backend) Achievements(ctx context.Context, user, id string, offset, lim
 	err := b.db.NewRaw(`SELECT jsonb_build_object('coverage',t.achievement_status,'snapshot_available',t.achievements IS NOT NULL,'items',coalesce((SELECT jsonb_agg(p.item ORDER BY p.n) FROM (SELECT item,n FROM jsonb_array_elements(t.achievements) WITH ORDINALITY AS a(item,n) ORDER BY n LIMIT ? OFFSET ?) p),'[]')) FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id WHERE c.user_id=? AND t.title_id=?`, limit, offset, user, id).Scan(ctx, &value)
 	return json.RawMessage(value), err
 }
-func (b *Backend) Link(ctx context.Context, user, title, platform string) error {
+func (b *Backend) Link(ctx context.Context, user, title, platform string, enabled *bool) error {
 	return b.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		var c activeConnection
 		if err := tx.NewRaw(`SELECT account_id,user_id FROM xbox_connections WHERE user_id=? FOR SHARE`, user).Scan(ctx, &c); err != nil {
@@ -101,11 +111,14 @@ func (b *Backend) Link(ctx context.Context, user, title, platform string) error 
 			return err
 		}
 		var game int
-		if err := tx.NewRaw(`UPDATE user_game_platforms p SET external_game_id=? FROM user_games g WHERE g.id=p.user_game_id AND g.user_id=? AND p.id=? AND p.storefront='microsoft-store' AND (p.external_game_id IS NULL OR p.external_game_id=?) RETURNING g.game_id`, external, user, platform, external).Scan(ctx, &game); err != nil {
+		if err := tx.NewRaw(`UPDATE user_game_platforms p SET external_game_id=?,sync_from_source=coalesce(?,p.sync_from_source) FROM user_games g WHERE g.id=p.user_game_id AND g.user_id=? AND p.id=? AND p.storefront='microsoft-store' AND (p.external_game_id IS NULL OR p.external_game_id=?) RETURNING g.game_id`, external, enabled, user, platform, external).Scan(ctx, &game); err != nil {
 			return err
 		}
 		var matched string
 		if err := tx.NewRaw(`UPDATE external_games SET resolved_igdb_id=? WHERE id=? AND user_id=? AND (resolved_igdb_id IS NULL OR resolved_igdb_id=?) RETURNING id`, game, external, user, game).Scan(ctx, &matched); err != nil {
+			return err
+		}
+		if _, err := tx.NewRaw("UPDATE xbox_titles SET match_level='manual' WHERE account_id=? AND title_id=?", c.AccountID, title).Exec(ctx); err != nil {
 			return err
 		}
 		return project(ctx, tx, c, title)

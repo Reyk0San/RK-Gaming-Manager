@@ -23,7 +23,11 @@ vi.mock('@/components/games/steam-achievements', () => ({ SteamAchievements: () 
 
 vi.mock('@/hooks', () => ({
   useUserGame: vi.fn(),
-  useUpdatePlatformAssociation: () => ({ mutate: restorePlaytime, isPending: false }),
+  useUpdatePlatformAssociation: () => ({
+    mutate: restorePlaytime,
+    mutateAsync: restorePlaytime,
+    isPending: false,
+  }),
   useDeleteUserGame: vi.fn(),
   useSettings: vi.fn(),
   useMoveToLibrary: vi.fn(),
@@ -145,6 +149,16 @@ describe('GameDetailPage — Back to Games navigation', () => {
     rerender(<GameDetailPage />);
     expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Edit playtime' }));
+    const input = screen.getByRole('spinbutton', { name: 'Manual hours' });
+    await user.clear(input);
+    expect(screen.getByRole('button', { name: 'Save playtime' })).toBeDisabled();
+    await user.type(input, '0');
+    await user.click(screen.getByRole('button', { name: 'Save playtime' }));
+    expect(restorePlaytime).toHaveBeenCalledWith(
+      { userGameId: 'game-123', platformAssociationId: 'steam-platform', data: { hoursPlayed: 0 } },
+      expect.any(Object),
+    );
   });
 
   it('navigates to the stored referrer (with filters) when Back is clicked', async () => {

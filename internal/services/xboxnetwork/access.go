@@ -245,6 +245,9 @@ func verifyProfile(ctx context.Context, client *http.Client, access string, repo
 }
 
 func readIdentity(ctx context.Context, client *http.Client, access string, report Report, identity *sessionIdentity) error {
+	return readSessionIdentity(ctx, client, access, report, identity, false)
+}
+func readSessionIdentity(ctx context.Context, client *http.Client, access string, report Report, identity *sessionIdentity, profileFresh bool) error {
 	user, code, err := exchange(ctx, client, "https://user.auth.xboxlive.com/user/authenticate", "http://auth.xboxlive.com", map[string]any{"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": "d=" + access})
 	if err != nil {
 		report.failure("user_token", code, err)
@@ -268,6 +271,10 @@ func readIdentity(ctx context.Context, client *http.Client, access string, repor
 	if len(user.DisplayClaims.XUI) > 0 && (len(user.DisplayClaims.XUI) != 1 || user.DisplayClaims.XUI[0].Hash != account.Hash) {
 		report.record("identity", code, "ERROR", "inconsistent identity claims")
 		return errors.New("inconsistent Xbox identity claims")
+	}
+	if profileFresh && identity != nil && report == nil {
+		identity.xuid, identity.header = account.XUID, "XBL3.0 x="+account.Hash+";"+token.Token
+		return nil
 	}
 	var profile struct {
 		Users []struct {

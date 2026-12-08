@@ -316,7 +316,7 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 	}
 	q := `SELECT id, external_id, source_metadata FROM external_games
 	      WHERE user_id = ? AND storefront = ? AND is_available = true`
-	if !meta.Force {
+	if !meta.Force || meta.Storefront == "microsoft-store" {
 		q += ` AND store_link IS NULL`
 	}
 	if err := w.DB.NewRaw(q, item.UserID, meta.Storefront).Scan(ctx, &rows); err != nil {
@@ -354,6 +354,10 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 				finalized = true
 				return nil
 			}
+			if meta.Storefront == "microsoft-store" {
+				slog.WarnContext(ctx, "store_link_refresh: French catalogue unavailable", logging.KeyJobItemID, jobItemID)
+				continue
+			}
 			slog.WarnContext(ctx, "store_link_refresh: resolve failed", logging.KeySource, meta.Storefront, "external_id", r.ExternalID, logging.KeyErr, rerr, logging.Cat(logging.CategoryExternalAPI))
 			continue
 		}
@@ -362,7 +366,7 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 		}
 		updateLink := func(db bun.IDB) error {
 			_, err := db.NewRaw(
-				`UPDATE external_games SET store_link = ?, updated_at = now() WHERE id = ? AND user_id = ? AND storefront = ?`,
+				`UPDATE external_games SET store_link = ?, updated_at = now() WHERE id = ? AND user_id = ? AND storefront = ? AND (storefront<>'microsoft-store' OR store_link IS NULL)`,
 				link, r.ID, item.UserID, meta.Storefront,
 			).Exec(bookCtx)
 			return err

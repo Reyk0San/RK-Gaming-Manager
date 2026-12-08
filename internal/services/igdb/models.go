@@ -2,6 +2,7 @@ package igdb
 
 // GameMetadata is the internal representation of an IGDB game result.
 type GameMetadata struct {
+	AlternativeNames           []string
 	IgdbID                     int
 	IgdbSlug                   string
 	Title                      string
@@ -33,6 +34,7 @@ type twitchTokenResponse struct {
 
 // igdbGameResponse represents a single game from the IGDB API.
 type igdbGameResponse struct {
+	AlternativeNames   []igdbNamedItem `json:"alternative_names"`
 	ID                 int             `json:"id"`
 	Name               string          `json:"name"`
 	Slug               string          `json:"slug"`
