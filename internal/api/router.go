@@ -34,6 +34,7 @@ import (
 	playstationstoresvc "github.com/drzero42/nexorious/internal/services/playstationstore"
 	steamsvc "github.com/drzero42/nexorious/internal/services/steam"
 	"github.com/drzero42/nexorious/internal/services/updatecheck"
+	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
 	"github.com/drzero42/nexorious/ui"
 )
 
@@ -499,6 +500,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		synch := NewSyncHandler(encrypter, db, riverClient, &steamClientAdapter{c: steamSvc}, &playstationStoreClientAdapter{c: psnSvc}, &epicGamesStoreClientAdapter{c: epicSvc}, &gogClientAdapter{c: gogSvc}, &humbleClientAdapter{c: humbleSvc})
 		syncGroup := e.Group("/api/sync", auth.AuthMiddleware(db))
 		synch.RegisterRoutes(syncGroup)
+		registerXbox(syncGroup.Group("/xbox"), xboxnetwork.NewBackend(db, encrypter, cfg))
 	}
 
 	// Static cover art files from disk

@@ -10,6 +10,10 @@ import (
 
 // Config holds all application configuration parsed from environment variables.
 type Config struct {
+	XboxClientID     string        `env:"RK_XBOX_CLIENT_ID"`
+	XboxBatchSize    int           `env:"XBOX_SYNC_BATCH_SIZE" envDefault:"8"`
+	XboxSyncInterval time.Duration `env:"XBOX_SYNC_INTERVAL" envDefault:"24h"`
+
 	// -------------------------------------------------------------------------
 	// Database
 	// -------------------------------------------------------------------------

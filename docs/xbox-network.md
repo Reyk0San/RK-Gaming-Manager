@@ -4,7 +4,53 @@
 
 The native Go access check exercises Microsoft device authorization, Xbox user-token exchange, retail XSTS and a read of the consenting user's profile. It verifies the returned profile XUID against the Xbox claim. The default mode runs locally and requests sign-in only. Full qualification additionally requests offline access and attempts one refresh. Credentials expire in memory. The command creates no connection or collection records. Store Link Refresh can independently build a Microsoft Store link from an explicit modern Product ID in an external game's source metadata.
 
-On Sanctuary the owner verified device authorization, refresh rotation, retail XSTS, profile identity and sampled modern achievements with the RK registration. TitleHub history, playtime and retail Store coverage still require a live B.2 run. Library imports, automatic token rotation, River account sync, achievement snapshots, Gamerscore, playtime and Xbox frontend controls are pending implementation. Existing ownership models and progress overrides receive no Xbox writes in this revision. See the [API audit](xbox-network-api-audit.md).
+The owner qualified the RK registration on Sanctuary. TitleHub returned HTTP 200 with 25 games, all with Title IDs and SCIDs. The response omitted pagination metadata. Achievement-title paging completed with 44 rows. One complete detail sample contained 93 achievements, 15 unlocked and 220 of 1,380 possible points. Two explicitly paired titles returned positive MinutesPlayed values. Overlap between the lists, retail rarity and French catalogue coverage remain unmeasured. These are device-qualifier observations. The backend requires its own isolated acceptance run.
+
+## Backend and account lifecycle
+
+Set `RK_XBOX_CLIENT_ID` to the owner's Microsoft public application ID to enable the River worker. The API issues a short-lived sign-in challenge for the authenticated RK user. A second challenge replaces the first. The client displays the returned URI and user code once, then polls the RK authorization endpoint. River polls Microsoft independently. Terminal authorization states include connected, cancelled, expired, failed and denied. Session status also supports starting and pending. Cancellation or disconnect invalidates in-flight results.
+
+The additive migration `20261029000004_xbox_network` uses these boundaries:
+
+| Storage | Identity and purpose |
+| --- | --- |
+| xbox_authorizations | One temporary session per RK user, unique challenge UUID, indexed due time. Only the encrypted device credential persists during polling. |
+| xbox_accounts, xbox_connections | A stable account is unique by RK user and XUID. Each connection has an independent epoch, credential generation, encrypted refresh token and cached profile. Reconnecting to an existing XUID reuses its external title identities. |
+| external_games, xbox_titles | One external record per account and Title ID in the Microsoft storefront. Source flags indicate activity and achievement-title discovery. A missing IGDB match remains null. Reported device families describe provider metadata. An explicit modern Product ID can feed the existing Store Link Refresh job. |
+| xbox_sync_runs, xbox_run_titles | One active run per connection epoch. History records distinct title count, request count, per-service diagnostics and outcome. |
+| xbox_sync_work, xbox_achievement_stage | The run, work kind and Title ID identify a checkpoint. Cursors, seen identities and staged achievements survive worker restarts. Only complete, validated achievement pages replace a published snapshot. |
+| progress_observations, progress_manual_overrides | A single linked collection platform can receive the shared observation. Its existing manual values take precedence, including zero. Disconnect clears only that account's live projection and preserves its provider snapshots and manual edits. |
+
+The RK AES-GCM encrypter protects persisted credentials. The connection row serializes Microsoft refresh exchanges. The worker commits a replacement refresh token before obtaining Xbox access. It checks the epoch, generation and account again before publishing provider results. Microsoft and Xbox access credentials stay in worker memory. If Microsoft revokes the grant, the connection reports `reauth_required`. A process failure between a remote rotation and its local commit can also require the owner to sign in again.
+
+Independent five-second River schedules poll authorization sessions and advance sync batches. Each job kind allows one active instance, so an ongoing sync does not fill the queue or delay device polling behind another sync job. Initial consent schedules the first sync. A manual request coalesces with active work. `XBOX_SYNC_INTERVAL` defaults to 24h and `XBOX_SYNC_BATCH_SIZE` defaults to eight data requests per batch (range 1–32). Each batch refreshes credentials and verifies the retail profile. A five-minute lease permits recovery after worker loss. Rate limits defer requests using Retry-After up to one hour. Retriable service failures have at most three retries per item. Finished run history follows the configured sync-history retention. Each list has a safety ceiling of 512 pages and a seen-ID budget. Hitting a ceiling records partial coverage. A title absent from a later page keeps its external record. A missing minutes statistic keeps the last measurement and marks the latest status absent. A partially read achievement set keeps its previous published totals and item list, with the latest coverage status available separately.
+
+## API for the phase F client
+
+All paths below are relative to `/api/sync/xbox`. Use the existing RK authenticated session and the same origin and mutation protections as other sync endpoints. Responses carry `Cache-Control: no-store`. The client does not supply an XUID.
+
+| Method and path | Response or effect |
+| --- | --- |
+| POST /authorization | 201 with id, verification_uri, user_code and expires_at. Keep the challenge out of telemetry and caches. |
+| GET or DELETE /authorization/{id} | Read the caller's state object or cancel the challenge (204). |
+| GET /connection | configured, connected, reauth_required and cached profile when available. |
+| GET /profile | Cached gamertag, optional HTTPS avatar and global Gamerscore. Returns 404 before linking. |
+| DELETE /connection | 204. Invalidates pending authorization, credentials and active synchronization. |
+| POST /sync | 202 with scheduled status. Returns 404 without usable credentials. |
+| GET /sync | Latest 20 runs of the current account, newest first. Includes running, complete, partial, failed or cancelled status, timestamps, distinct titles, data request count, pending work and service issues. |
+| GET /titles, GET /titles/{title} | Title ID, matching and discovery fields, reported platforms, ownership, observed seconds, linked manual/effective hours, achievement counts, percentage, Gamerscore and observation times. Unknown metrics are null. |
+| GET /titles/{title}/achievements | coverage, snapshot_available and items. Each item carries ID and SCID, name, permitted description, unlocked and secret flags, optional unlock date and rarity, and Gamerscore. A locked secret uses a generic label. |
+| PUT /titles/{title}/platforms/{platform} | 204. Links the discovered title to the caller's existing Microsoft storefront collection-platform row by its RK row ID. Conflicting matches are rejected. |
+
+Both lists support offset and limit, default 50 and maximum 100 items. The activity and achievement-title flags can both be true. Unknown commercial ownership is explicit. A collection entry can be created manually before the operator links it. Sync preserves that mapping and shares one measurement across the title's reported platforms. Xbox retail endpoints are unofficial and may change independently of Microsoft identity. Game Pass entitlements and commercial ownership need separate evidence.
+
+## Isolated backend qualification
+
+1. Build the application from the draft commit on a test host, using a local image tag. Configure a separate Compose project, empty PostgreSQL 18 volume, storage volume, private encryption key, HTTPS LAN hostname and unused port. Verify the resolved mounts and database address before starting it. See the [Dockge guide](RK-GAMING-MANAGER.md).
+2. Sign in as an RK test user. Call POST /authorization, follow the returned Microsoft address in a private browser, then poll GET /authorization/{id} for connected. Inspect GET /profile and GET /sync. Wait for the first run to leave running. A partial TitleHub run is expected when paging metadata is missing.
+3. Inspect the union through GET /titles and a complete detail snapshot through GET /titles/{title}/achievements. Compare a known title's seconds, rewards and unlock dates with the Xbox account. Link it to an existing test collection platform, set a manual zero, trigger another sync and check both manual and observed values.
+4. Trigger a sync twice, disconnect during a subsequent run and reconnect with a different test account. Check that the old title details are inaccessible, the manual value survives and the new account has its own progress. A second RK user should receive 404 when requesting the first user's authorization or private title.
+5. The collection JSON export/import contract carries linked game progress and manual values. Installation backups use PostgreSQL dumps and contain the Xbox account tables and encrypted credentials. Keep the matching encryption key separately. Restore into an isolated database with Xbox scheduling disabled before enabling outbound access. Restored refresh grants may require fresh consent. Retire the isolated project after qualification.
 
 ## Qualify an application registration
 
@@ -35,7 +81,7 @@ After a nonblocking history failure, the qualifier can use an explicit Title ID 
 ## Dockge qualification and rollback
 
 1. Save the current Compose configuration and image digest. Back up PostgreSQL and the encryption key separately using the [existing deployment guide](RK-GAMING-MANAGER.md). Restore the dump into an isolated PostgreSQL 18 instance as a rehearsal.
-2. After approval, use a test stack with separate volumes, Caddy HTTPS and secure cookies. This revision has no schema migration. Capture the following baseline without reading credentials.
+2. After approval, use a test stack with separate volumes, Caddy HTTPS and secure cookies. Apply the phase E migration on the isolated database. Capture the following baseline without reading credentials.
 
 ```sql
 SELECT storefront, count(*) FROM external_games GROUP BY storefront ORDER BY storefront;
@@ -44,7 +90,7 @@ FROM playstation_progress_snapshots GROUP BY platform ORDER BY platform;
 ```
 
 3. Run the profile access check with the owner's registration and confirm consent on Windows or iOS. Check that failed consent terminates, that no credentials appear in errors, and that Steam and PlayStation still sync on the copied database. Verify manual zero and return to automatic tracking on the reference games.
-4. Before approving a future collection importer, qualify one Series and one Xbox One title, a title without time statistics and a Game Pass history entry. Verify explicit ownership evidence, achievement dates and hidden fields, score and duration, independent Store links, manual overrides, repeated sync, token rotation, disconnection mid-job and a switch to another account. These checks require the collection importer.
+4. During backend qualification, check one Series and one Xbox One title, a title without time statistics and a Game Pass history entry. Verify explicit ownership evidence, achievement dates and hidden fields, score and duration, independent Store links, manual overrides, repeated sync, token rotation, disconnection mid-job and a switch to another account.
 5. Roll back the application by restoring the previous image digest and recreating the app service with its existing encryption key and volumes. The production digest reported for the baseline is `sha256:a2ff8ef8cb9fb7309202cde70f02a4a0109d39f913359f31d7a1d16aac775fd7`. Check the digest actually running on the target stack before deployment.
 
 ## Register the operator's Microsoft application

@@ -193,3 +193,20 @@ func validateProgress(in PlatformInput) error {
 	}
 	return nil
 }
+
+// ObserveLinkedTitle publishes one shared measurement only if the user has
+// linked the external title to exactly one platform. Overrides retain precedence.
+func ObserveLinkedTitle(ctx context.Context, tx bun.Tx, user, external, account string, hours *float64, earned, total *int) error {
+	var ids []string
+	if err := tx.NewRaw(`SELECT p.id FROM user_game_platforms p JOIN user_games g ON g.id=p.user_game_id
+ WHERE g.user_id=? AND p.external_game_id=? AND p.storefront='microsoft-store' ORDER BY g.id,p.id FOR UPDATE OF g,p`, user, external).Scan(ctx, &ids); err != nil {
+		return err
+	}
+	if len(ids) != 1 {
+		return nil
+	}
+	if err := preserveUntrackedProgress(ctx, tx, ids[0]); err != nil {
+		return err
+	}
+	return writeProgress(ctx, tx, ids[0], PlatformInput{SyncFromSource: true, SourceAccountID: &account, ExternalGameID: &external, HoursPlayed: hours, AchievementsUnlocked: earned, AchievementsTotal: total}, false)
+}

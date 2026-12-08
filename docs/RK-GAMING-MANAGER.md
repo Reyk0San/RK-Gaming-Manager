@@ -369,3 +369,8 @@ de dépendances ou de Docker est un blocage de validation, pas un test réussi.
 ## Qualification Xbox Network
 
 La vérification native de l’accès au profil requiert une application Microsoft appartenant à l’opérateur. Les droits de lecture intertitres restent à qualifier. Les étapes Dockge, les requêtes PostgreSQL et le retour arrière figurent dans le [guide Xbox Network](xbox-network.md).
+
+
+## Xbox backend qualification in Dockge
+
+Use a separate project, application image built locally from the reviewed PR, HTTPS endpoint, port and fresh named volumes. Leave RK_DATABASE_URL empty for the project's own PostgreSQL. Set RK_XBOX_CLIENT_ID to the public ID of the operator-owned Entra registration in that project's environment. Keep RK_SESSION_COOKIE_SECURE enabled. The optional XBOX_SYNC_BATCH_SIZE and XBOX_SYNC_INTERVAL control batch size and periodic scheduling. Review the resolved Compose mounts privately because the rendered configuration contains credentials. The app applies the additive Xbox migration through its existing migration workflow. Record the image digest and keep a pre-migration PostgreSQL dump plus the matching encryption key. To revert an installation, restore the dump to a separate database and point the previous image at the verified restore. The down migration removes Xbox-specific tables and their data. [Backend qualification and API](xbox-network.md#isolated-backend-qualification)

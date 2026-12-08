@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,6 +46,9 @@ func request(ctx context.Context, client *http.Client, method, endpoint, content
 		return code, err
 	}
 	defer resp.Body.Close()
+	if code == 429 {
+		return code, rateLimitDelay(resp.Header.Get("Retry-After"))
+	}
 	// OAuth polling uses HTTP 400 for pending consent. Decode only that
 	// endpoint's structured result. Never include provider text in an error.
 	if resp.StatusCode != 200 && !(endpoint == identityURL+"token" && resp.StatusCode == 400) {
@@ -237,6 +241,10 @@ func verifyXboxProfile(ctx context.Context, client *http.Client, access string) 
 	return verifyProfile(ctx, client, access, nil)
 }
 func verifyProfile(ctx context.Context, client *http.Client, access string, report Report) error {
+	return readIdentity(ctx, client, access, report, nil)
+}
+
+func readIdentity(ctx context.Context, client *http.Client, access string, report Report, identity *sessionIdentity) error {
 	user, code, err := exchange(ctx, client, "https://user.auth.xboxlive.com/user/authenticate", "http://auth.xboxlive.com", map[string]any{"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": "d=" + access})
 	if err != nil {
 		report.failure("user_token", code, err)
@@ -277,6 +285,25 @@ func verifyProfile(ctx context.Context, client *http.Client, access string, repo
 		return errors.New("Xbox profile did not match the authorized account")
 	}
 	report.record("identity", code, "PASS", "profile matches XSTS identity")
+	if identity != nil {
+		identity.xuid, identity.header = account.XUID, "XBL3.0 x="+account.Hash+";"+token.Token
+		for _, field := range profile.Users[0].Settings {
+			switch field.Id {
+			case "Gamertag":
+				identity.Profile.Gamertag = field.Value
+			case "Gamerscore":
+				if n, e := strconv.ParseUint(field.Value, 10, 63); e == nil {
+					identity.Profile.Gamerscore = &n
+				}
+			case "GameDisplayPicRaw":
+				if u, e := url.Parse(field.Value); e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && (strings.HasSuffix(u.Hostname(), ".xboxlive.com") || strings.HasSuffix(u.Hostname(), ".xboxservices.com")) {
+					u.RawQuery = ""
+					u.Fragment = ""
+					identity.Profile.Avatar = u.String()
+				}
+			}
+		}
+	}
 	if report != nil {
 		for _, field := range []string{"gamertag", "avatar", "global_score"} {
 			report.record(field, code, "UNAVAILABLE", "setting absent")

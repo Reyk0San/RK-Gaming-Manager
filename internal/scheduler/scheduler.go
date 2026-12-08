@@ -237,7 +237,9 @@ type CleanupSyncChangesWorker struct {
 
 func (w *CleanupSyncChangesWorker) Work(ctx context.Context, job *river.Job[CleanupSyncChangesArgs]) error {
 	CleanupSyncChanges(ctx, w.DB, job.Args.RetentionDays)
-	return nil
+	// Finished runs own their private staging rows through cascading FKs.
+	_, err := w.DB.NewRaw(`DELETE FROM xbox_sync_runs WHERE finished_at < now() - make_interval(days => ?)`, job.Args.RetentionDays).Exec(ctx)
+	return err
 }
 
 // CleanupSyncChanges deletes changes rows older than retentionDays days.
@@ -273,6 +275,7 @@ func mustCron(expr string) cron.Schedule {
 // logging.WorkerMiddleware so they don't drown out user-initiated job outcomes.
 func MaintenanceJobKinds() []string {
 	return []string{
+		tasks.XboxTickArgs{}.Kind(), tasks.XboxAuthorizationArgs{}.Kind(),
 		CheckForUpdatesArgs{}.Kind(),
 		CheckScheduledBackupArgs{}.Kind(),
 		CleanupOldJobsArgs{}.Kind(),
@@ -360,6 +363,12 @@ func BuildPeriodicJobs(cfg *config.Config, staleThreshold time.Duration) []*rive
 		),
 	}
 
+	if cfg.XboxClientID != "" {
+		jobs = append(jobs, river.NewPeriodicJob(river.PeriodicInterval(5*time.Second), func() (river.JobArgs, *river.InsertOpts) { return tasks.XboxAuthorizationArgs{}, nil }, nil))
+		jobs = append(jobs, river.NewPeriodicJob(river.PeriodicInterval(5*time.Second), func() (river.JobArgs, *river.InsertOpts) {
+			return tasks.XboxTickArgs{}, nil
+		}, nil))
+	}
 	if cfg.UpdateCheckEnabled {
 		// Unlike the other periodic jobs, RunOnStart is true so the sidebar
 		// notice appears shortly after boot; the per-release dedup key keeps
