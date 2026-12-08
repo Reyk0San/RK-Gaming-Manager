@@ -106,8 +106,17 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 		observedAt = in.ObservedAt.UTC()
 	}
 	guard := ""
+	xboxProjection := in.SyncFromSource && in.Storefront != nil && *in.Storefront == "microsoft-store" && in.SourceAccountID != nil
 	if in.SyncFromSource {
 		guard = " WHERE EXCLUDED.observed_at >= progress_observations.observed_at"
+	}
+	if xboxProjection {
+		// The account-scoped caller locks the current connection and reads the
+		// authoritative title snapshot. This also repairs timestamps written by E.2.
+		guard = ""
+		accountColumn += ", projected_at"
+		accountValue += ", now()"
+		accountUpdate += ", projected_at=EXCLUDED.projected_at"
 	}
 	unlockedExpr := fmt.Sprintf("COALESCE(EXCLUDED.achievements_unlocked, %s.achievements_unlocked)", table)
 	totalExpr := fmt.Sprintf("COALESCE(EXCLUDED.achievements_total, %s.achievements_total)", table)
@@ -201,7 +210,10 @@ func validateProgress(in PlatformInput) error {
 
 // ObserveLinkedTitle publishes one shared measurement only if the user has
 // linked the external title to exactly one platform. Overrides retain precedence.
-func ObserveLinkedTitle(ctx context.Context, tx bun.Tx, user, external, account string, hours *float64, earned, total *int) error {
+func ObserveLinkedTitle(ctx context.Context, tx bun.Tx, user, external, account string, hours *float64, earned, total *int, collectedAt *time.Time) error {
+	if collectedAt == nil {
+		return nil
+	}
 	var rows []struct {
 		ID             string
 		SyncFromSource bool
@@ -217,5 +229,5 @@ func ObserveLinkedTitle(ctx context.Context, tx bun.Tx, user, external, account 
 		return err
 	}
 	storefront := "microsoft-store"
-	return writeProgress(ctx, tx, rows[0].ID, PlatformInput{Storefront: &storefront, SyncFromSource: true, SourceAccountID: &account, ExternalGameID: &external, HoursPlayed: hours, AchievementsUnlocked: earned, AchievementsTotal: total}, false)
+	return writeProgress(ctx, tx, rows[0].ID, PlatformInput{Storefront: &storefront, SyncFromSource: true, SourceAccountID: &account, ExternalGameID: &external, ObservedAt: collectedAt, HoursPlayed: hours, AchievementsUnlocked: earned, AchievementsTotal: total}, false)
 }

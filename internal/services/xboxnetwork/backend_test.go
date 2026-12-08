@@ -57,7 +57,7 @@ func TestBackendLifecycle(t *testing.T) {
 	execSQL(`INSERT INTO user_games(id,user_id,game_id) VALUES('ug','owner',9)`)
 	execSQL(`INSERT INTO user_game_platforms(id,user_game_id,platform,storefront,hours_played) VALUES('p','ug','xbox-one','microsoft-store',0)`)
 	execSQL(`INSERT INTO progress_manual_overrides(user_game_platform_id,hours_played) VALUES('p',0)`)
-	for _, name := range []string{"05_xbox_diagnostics.down", "04_xbox_network.down", "04_xbox_network.up", "05_xbox_diagnostics.up"} {
+	for _, name := range []string{"06_xbox_enrichment.down", "05_xbox_diagnostics.down", "04_xbox_network.down", "04_xbox_network.up", "05_xbox_diagnostics.up", "06_xbox_enrichment.up"} {
 		raw, e := migrations.FS.ReadFile("202610290000" + name + ".sql")
 		if e != nil {
 			t.Fatal(e)
@@ -120,19 +120,24 @@ func TestBackendLifecycle(t *testing.T) {
 				barrier <- struct{}{}
 				<-release
 			}
-			body = `{"titles":[{"titleId":"99","name":"First","type":"Game","devices":["Scarlett","XboxOne","Win32"],"serviceConfigId":"11111111-1111-4111-8111-111111111111"}]}`
+			body = `{"titles":[{"titleId":"99","name":"First","type":"Game","devices":["Scarlett","Durango","Win32"],"detail":{"availabilities":[{"productId":"9ABCDEF12345"}]},"serviceConfigId":"11111111-1111-4111-8111-111111111111"}]}`
 		case "achievements.xboxlive.com":
 			if strings.HasSuffix(req.URL.Path, "/history/titles") {
 				body = `{"titles":[{"titleId":99,"name":"First"},{"titleId":100,"name":"Second"}],"pagingInfo":{"totalRecords":2}}`
 			} else if req.URL.Query().Get("titleId") == "100" {
 				body = `{"achievements":[],"pagingInfo":{"totalRecords":0}}`
 			} else if req.URL.Query().Get("continuationToken") == "" {
-				body = `{"achievements":[{"id":"a","serviceConfigId":"11111111-1111-4111-8111-111111111111","titleAssociations":[{"id":99}],"isSecret":true,"progressState":"NotStarted","name":"SPOILER","lockedDescription":"SPOILER","rewards":[{"type":"Gamerscore","value":"20"}]}],"pagingInfo":{"continuationToken":"next","totalRecords":2}}`
+				body = `{"achievements":[{"id":"a","serviceConfigId":"11111111-1111-4111-8111-111111111111","titleAssociations":[{"id":99}],"isSecret":true,"progressState":"NotStarted","name":"SPOILER","lockedDescription":"SPOILER","mediaAssets":[{"type":"Icon","url":"https://dlassets-ssl.xboxlive.com/SPOILER"}],"rewards":[{"type":"Gamerscore","value":"20"}]}],"pagingInfo":{"continuationToken":"next","totalRecords":2}}`
 			} else if partial.Load() {
 				body = `{"achievements":[],"pagingInfo":{"totalRecords":2}}`
 			} else {
-				body = `{"achievements":[{"id":"b","serviceConfigId":"11111111-1111-4111-8111-111111111111","titleAssociations":[{"id":99}],"isSecret":false,"progressState":"Achieved","name":"Won","rewards":[{"type":"Gamerscore","value":"50"}],"progression":{"timeUnlocked":"2020-01-01T00:00:00Z"}}],"pagingInfo":{"totalRecords":2}}`
+				body = `{"achievements":[{"id":"b","serviceConfigId":"11111111-1111-4111-8111-111111111111","titleAssociations":[{"id":99}],"isSecret":false,"progressState":"Achieved","name":"Won","mediaAssets":[{"type":"Icon","url":"https://dlassets-ssl.xboxlive.com/synthetic"}],"rarity":{"currentPercentage":0},"rewards":[{"type":"Gamerscore","value":"50"}],"progression":{"timeUnlocked":"2020-01-01T00:00:00Z"}}],"pagingInfo":{"totalRecords":2}}`
 			}
+		case "displaycatalog.mp.microsoft.com":
+			if req.Header.Get("Authorization") != "" || req.URL.Query().Get("market") != "FR" {
+				t.Error("wrong Store request")
+			}
+			body = `{"Products":[{"ProductId":"9ABCDEF12345"}]}`
 		case "userstats.xboxlive.com":
 			body = `{"statlistscollection":[{"stats":[{"xuid":"42","scid":"11111111-1111-4111-8111-111111111111","name":"MinutesPlayed","value":"60"}]}]}`
 			if minutesZero.Load() {
@@ -215,8 +220,11 @@ func TestBackendLifecycle(t *testing.T) {
 	if err != nil || !first.Activity || !first.AchievementTitle || first.Seconds == nil || *first.Seconds != 3600 || first.Score == nil || *first.Score != 50 || *first.MaxScore != 70 || *first.Earned != 1 || *first.Possible != 2 {
 		t.Fatalf("snapshot: %+v %v", first, err)
 	}
+	if first.StoreURL == nil || first.StoreDiagnostic != "verified_fr" || !strings.Contains(string(first.Platforms), "xbox-one") {
+		t.Fatal("verified Store link and normalized device", first)
+	}
 	items, err := b.Achievements(ctx, "owner", "99", 0, 10)
-	if err != nil || strings.Contains(string(items), "SPOILER") {
+	if err != nil || strings.Contains(string(items), "SPOILER") || !strings.Contains(string(items), `"accepted": 1`) || !strings.Contains(string(items), `"withheld": 1`) || !strings.Contains(string(items), `"rarity": 0`) {
 		t.Fatal("invalid secret projection", err)
 	}
 	state, err := b.State(ctx, "owner")
@@ -232,7 +240,7 @@ func TestBackendLifecycle(t *testing.T) {
 		t.Fatal("refresh stored in clear")
 	}
 	runs, err := b.Runs(ctx, "owner")
-	if err != nil || len(runs) != 1 || runs[0].Status != "partial" || runs[0].TitlesProcessed != 2 {
+	if err != nil || len(runs) != 1 || runs[0].Status != "partial" || runs[0].TitlesProcessed != 2 || runs[0].CatalogRequests != 1 {
 		t.Fatal(runs, err)
 	}
 	review, err := b.Titles(ctx, "owner", 0, 10, "game", "probable")
@@ -249,7 +257,7 @@ func TestBackendLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	var summary map[string]any
-	if err = json.Unmarshal(runs[0].Summary, &summary); err != nil || summary["discovered"] != float64(2) || summary["new"] != float64(2) || summary["achievements_complete"] != float64(2) || summary["discovery_coverage"] != "unknown" || runs[0].Execution != "finished" {
+	if err = json.Unmarshal(runs[0].Summary, &summary); err != nil || summary["discovered"] != float64(2) || summary["new"] != float64(2) || summary["achievements_complete"] != float64(2) || summary["discovery_coverage"] != "unknown" || summary["failed_tasks"] != float64(0) || summary["coverage_unknown_tasks"] != float64(1) || runs[0].Execution != "finished" {
 		t.Fatal(summary, err)
 	}
 	if err = b.Link(ctx, "owner", "99", "p", nil); err != nil {
@@ -262,6 +270,10 @@ func TestBackendLifecycle(t *testing.T) {
 	enabled := true
 	if err = b.Link(ctx, "owner", "99", "p", &enabled); err != nil {
 		t.Fatal(err)
+	}
+	var stamps struct{ ObservedAt, PlaytimeAt, ProjectedAt time.Time }
+	if err = db.NewRaw(`SELECT o.observed_at,t.playtime_at,o.projected_at FROM progress_observations o JOIN user_game_platforms p ON p.id=o.user_game_platform_id JOIN xbox_titles t ON t.external_game_id=p.external_game_id WHERE p.id='p'`).Scan(ctx, &stamps); err != nil || !stamps.ObservedAt.Equal(stamps.PlaytimeAt) || !stamps.ProjectedAt.After(stamps.PlaytimeAt) {
+		t.Fatal(stamps, err)
 	}
 	enabled = false
 	if err = b.Link(ctx, "owner", "99", "p", &enabled); err != nil {
@@ -276,6 +288,10 @@ func TestBackendLifecycle(t *testing.T) {
 	first, err = b.Title(ctx, "owner", "99")
 	if err != nil || *first.AchievementStatus != "partial" || *first.Earned != 1 || *first.MinutesStatus != "absent" || *first.Seconds != 3600 {
 		t.Fatal(first, err)
+	}
+	retained, err := b.Achievements(ctx, "owner", "99", 0, 10)
+	if err != nil || !strings.Contains(string(retained), "https://dlassets-ssl.xboxlive.com/synthetic") || strings.Contains(string(retained), "SPOILER") {
+		t.Fatal("partial media snapshot", string(retained), err)
 	}
 	var manual, observed, effective float64
 	if err = db.NewRaw(`SELECT m.hours_played,o.hours_played,p.hours_played FROM user_game_platforms p JOIN progress_observations o ON o.user_game_platform_id=p.id JOIN progress_manual_overrides m ON m.user_game_platform_id=p.id WHERE p.id='p'`).Scan(ctx, &manual, &observed, &effective); err != nil || manual != 0 || observed != 1 || effective != 0 {
@@ -292,7 +308,7 @@ func TestBackendLifecycle(t *testing.T) {
 	// Rehearse the diagnostics migration with historical Xbox, Steam and
 	// manual data in place, independently of the fresh-schema migration.
 	for _, direction := range []string{"down", "up"} {
-		raw, err := migrations.FS.ReadFile("20261029000005_xbox_diagnostics." + direction + ".sql")
+		raw, err := migrations.FS.ReadFile("20261029000006_xbox_enrichment." + direction + ".sql")
 		if err != nil {
 			t.Fatal(err)
 		}

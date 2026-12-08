@@ -140,7 +140,7 @@ func (b *Backend) SyncBatch(ctx context.Context) error {
 					return err
 				}
 			}
-			if w.Kind != "match" && reason != "missing_or_ambiguous_scid" {
+			if w.Kind != "match" && w.Kind != "store" && reason != "missing_or_ambiguous_scid" {
 				_, err = tx.NewRaw("UPDATE xbox_sync_runs SET requests=requests+1 WHERE id=?", runID).Exec(ctx)
 			}
 			if err != nil {
@@ -243,7 +243,10 @@ func (b *Backend) settle(ctx context.Context, tx bun.Tx, c activeConnection, run
    'minutes_missing',count(*) FILTER(WHERE m.run_id IS NULL OR t.minutes_status IN ('absent','unavailable')),
    'minutes_errors',count(*) FILTER(WHERE m.run_id IS NOT NULL AND m.outcome <> 'complete' AND t.minutes_status NOT IN ('absent','unavailable') AND left(t.minutes_status,8)<>'invalid_'),
    'non_retryable_http_errors',(SELECT count(*) FROM xbox_sync_work WHERE run_id=r.id AND (outcome IN ('access_denied','bad_request_unspecified','invalid_parameters','contract_version_rejected') OR (outcome ~ '^http_4[0-9]{2}$' AND outcome NOT IN ('http_401','http_429')))),
-   'failed_tasks',(SELECT count(*) FROM xbox_sync_work WHERE run_id=r.id AND outcome IS DISTINCT FROM 'complete'),
+   'failed_tasks',(SELECT count(*) FROM xbox_sync_work WHERE run_id=r.id AND outcome NOT IN ('complete','coverage_unknown','missing_or_ambiguous_scid','inconsistent_page','missing_list','inconsistent_rows','total_changed','inconsistent_total','invalid_cursor','invalid_or_repeated_cursor','safety_limit')),
+   'coverage_unknown_tasks',(SELECT count(*) FROM xbox_sync_work WHERE run_id=r.id AND outcome='coverage_unknown'),
+   'unavailable_tasks',(SELECT count(*) FROM xbox_sync_work WHERE run_id=r.id AND outcome='missing_or_ambiguous_scid'),
+   'partial_response_tasks',(SELECT count(*) FROM xbox_sync_work WHERE run_id=r.id AND outcome IN ('inconsistent_page','missing_list','inconsistent_rows','total_changed','inconsistent_total','invalid_cursor','invalid_or_repeated_cursor','safety_limit')),
    'minutes_invalid',count(*) FILTER(WHERE left(t.minutes_status,8)='invalid_' AND m.run_id IS NOT NULL),
    'achievements_complete',count(*) FILTER(WHERE d.outcome='complete'),'achievements_partial',count(*) FILTER(WHERE d.run_id IS NOT NULL AND d.outcome IS DISTINCT FROM 'complete'),
    'discovery_coverage',(SELECT CASE WHEN count(*) FILTER(WHERE outcome='complete')=2 THEN 'complete' ELSE 'unknown' END FROM xbox_sync_work WHERE run_id=r.id AND kind IN ('history','titles')))

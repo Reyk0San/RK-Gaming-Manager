@@ -191,7 +191,7 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 		counts["games"]++
 		for _, device := range t.Devices {
 			switch device {
-			case "XboxOne", "XboxSeries", "XboxSeriesX", "XboxSeriesS", "Scarlett", "Xbox360", "Win32", "WindowsOneCore":
+			case "Durango", "XboxOne", "XboxSeries", "XboxSeriesX", "XboxSeriesS", "Scarlett", "Xbox360", "Win32", "WindowsOneCore":
 				counts["device_"+device]++
 			}
 		}
@@ -202,16 +202,15 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 			counts["with_scid"]++
 			candidates = append(candidates, t)
 		}
-		if !productID.MatchString(t.ProductID) {
-			for _, a := range t.Detail.Availabilities {
-				if productID.MatchString(a.ProductID) {
-					t.ProductID = a.ProductID
-					break
-				}
-			}
+		var availabilityIDs []string
+		for _, a := range t.Detail.Availabilities {
+			availabilityIDs = append(availabilityIDs, a.ProductID)
 		}
-		if productID.MatchString(t.ProductID) {
-			observeProduct(t.TitleID, t.ProductID)
+		if product, conflict := explicitProduct(t.ProductID, availabilityIDs); conflict {
+			counts["product_conflicts"]++
+			products[t.TitleID] = ""
+		} else if product != "" {
+			observeProduct(t.TitleID, product)
 			counts["with_product_id"]++
 		}
 	}
@@ -343,7 +342,7 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 
 func xboxPlatform(device string) bool {
 	switch device {
-	case "XboxOne", "XboxSeries", "XboxSeriesX", "XboxSeriesS", "Scarlett":
+	case "Durango", "XboxOne", "XboxSeries", "XboxSeriesX", "XboxSeriesS", "Scarlett":
 		return true
 	}
 	return false
@@ -368,7 +367,7 @@ func summarizeAchievements(r Report, rows []json.RawMessage, titleID string, com
 			TitleAssociations                  []struct{ ID json.Number }
 			IsSecret                           *bool
 			Progression                        struct{ TimeUnlocked string }
-			Rarity                             struct{ CurrentPercentage *float64 }
+			Rarity, MediaAssets                json.RawMessage
 			Rewards                            []struct{ Type, Value string }
 		}
 		if json.Unmarshal(row, &a) != nil {
@@ -404,7 +403,14 @@ func summarizeAchievements(r Report, rows []json.RawMessage, titleID string, com
 		if a.IsSecret != nil && *a.IsSecret {
 			counts["secret"]++
 		}
-		if v := a.Rarity.CurrentPercentage; v != nil && *v >= 0 && *v <= 100 {
+		_, media := achievementMedia(a.MediaAssets, a.IsSecret == nil || *a.IsSecret && a.ProgressState != "Achieved")
+		counts["media_"+media]++
+		percentage, _, rarity := achievementRarity(a.Rarity)
+		counts["rarity_"+rarity]++
+		if percentage != nil {
+			if *percentage == 0 {
+				counts["rarity_zero"]++
+			}
 			counts["with_rarity"]++
 		}
 		for _, reward := range a.Rewards {

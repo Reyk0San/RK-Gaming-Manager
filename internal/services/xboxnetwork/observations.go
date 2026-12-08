@@ -26,6 +26,8 @@ type observation struct {
 	Secret         bool       `json:"secret"`
 	At             *time.Time `json:"unlocked_at,omitempty"`
 	Points         int        `json:"gamerscore"`
+	MediaStatus    string     `json:"media_status"`
+	RarityStatus   string     `json:"rarity_status"`
 	ImageURL       string     `json:"image_url,omitempty"`
 	RarityCategory string     `json:"rarity_category,omitempty"`
 	Rarity         *float64   `json:"rarity,omitempty"`
@@ -38,11 +40,7 @@ func achievement(raw json.RawMessage, title string) (observation, bool) {
 		IsSecret                                                                 *bool
 		Progression                                                              struct{ TimeUnlocked string }
 		Rewards                                                                  []struct{ Type, Value string }
-		Rarity                                                                   struct {
-			CurrentPercentage *float64
-			CurrentCategory   string
-		}
-		MediaAssets []struct{ Type, URL string }
+		Rarity, MediaAssets                                                      json.RawMessage
 	}
 	if json.Unmarshal(raw, &a) != nil || a.ID == "" || len(a.ID) > 128 || !clientIDPattern.MatchString(a.ServiceConfigID) || a.IsSecret == nil || a.Rewards == nil {
 		return observation{}, false
@@ -78,36 +76,14 @@ func achievement(raw json.RawMessage, title string) (observation, bool) {
 			o.Points += int(v)
 		}
 	}
-	if r := a.Rarity.CurrentPercentage; r != nil && *r >= 0 && *r <= 100 {
-		o.Rarity = r
-	}
-	switch strings.ToLower(a.Rarity.CurrentCategory) {
-	case "common", "rare":
-		o.RarityCategory = strings.ToLower(a.Rarity.CurrentCategory)
-	}
-	if o.Unlocked || !o.Secret {
-		for _, asset := range a.MediaAssets {
-			u, err := url.Parse(asset.URL)
-			if asset.Type == "Icon" && err == nil && u.Scheme == "https" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && (u.Host == "images-eds-ssl.xboxlive.com" || u.Host == "images-eds.xboxlive.com") && u.Path != "" {
-				o.ImageURL = u.String()
-				break
-			}
-		}
-	}
+	o.Rarity, o.RarityCategory, o.RarityStatus = achievementRarity(a.Rarity)
+	o.ImageURL, o.MediaStatus = achievementMedia(a.MediaAssets, o.Secret && !o.Unlocked)
 	return o, true
 }
-func platformSlug(s string) string {
-	switch strings.ToLower(s) {
-	case "xboxone":
-		return "xbox-one"
-	case "scarlett", "xboxseries", "xboxseriesx", "xboxseriess":
-		return "xbox-series"
-	case "pc", "win32", "windowsonecore", "windows", "windows10":
-		return "pc-windows"
-	}
-	return ""
-}
 func (b *Backend) step(ctx context.Context, tx bun.Tx, c activeConnection, header string, w workItem) (int, string, time.Duration, error) {
+	if w.Kind == "store" {
+		return b.resolveStore(ctx, tx, c, w)
+	}
 	if w.Kind == "match" {
 		return b.match(ctx, tx, c, w)
 	}
@@ -172,7 +148,7 @@ func (b *Backend) step(ctx context.Context, tx bun.Tx, c activeConnection, heade
 	}
 	if w.Kind == "minutes" {
 		seconds, status := parseMinutes(raw, c.Xuid, *scid)
-		if _, err = tx.NewRaw(`UPDATE xbox_titles SET seconds=coalesce(?,seconds),playtime_at=CASE WHEN ?::bigint IS NULL THEN playtime_at ELSE now() END,minutes_status=? WHERE account_id=? AND title_id=?`, seconds, seconds, status, c.AccountID, w.TitleID).Exec(ctx); err != nil {
+		if _, err = tx.NewRaw(`UPDATE xbox_titles SET seconds=coalesce(?,seconds),last_attempt_at=now(),playtime_at=CASE WHEN ?::bigint IS NULL THEN playtime_at ELSE now() END,minutes_status=? WHERE account_id=? AND title_id=?`, seconds, seconds, status, c.AccountID, w.TitleID).Exec(ctx); err != nil {
 			return code, "", 0, err
 		}
 		if strings.HasPrefix(status, "invalid_") {
@@ -297,7 +273,7 @@ func markStatus(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, 
 	if w.Kind == "minutes" {
 		col = "minutes_status"
 	}
-	_, err := tx.NewRaw("UPDATE xbox_titles SET "+col+"=? WHERE account_id=? AND title_id=?", status, c.AccountID, w.TitleID).Exec(ctx)
+	_, err := tx.NewRaw("UPDATE xbox_titles SET "+col+"=?,last_attempt_at=now() WHERE account_id=? AND title_id=?", status, c.AccountID, w.TitleID).Exec(ctx)
 	return err
 }
 func parseMinutes(raw json.RawMessage, xuid, scid string) (*int64, string) {
@@ -368,6 +344,7 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 		Name, Type, TitleType, ServiceConfigID, ProductID, Platform string
 		ReleaseDate                                                 string
 		Devices                                                     []string
+		Detail                                                      struct{ Availabilities []struct{ ProductID string } }
 	}
 	if json.Unmarshal(raw, &t) != nil || !numericClaim.MatchString(t.TitleID.String()) || strings.TrimSpace(t.Name) == "" {
 		return "", nil
@@ -379,8 +356,14 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 		return "", err
 	}
 	meta := map[string]string{}
-	if productID.MatchString(t.ProductID) {
-		meta["product_id"] = strings.ToUpper(t.ProductID)
+	var availabilityIDs []string
+	for _, a := range t.Detail.Availabilities {
+		availabilityIDs = append(availabilityIDs, a.ProductID)
+	}
+	if product, conflict := explicitProduct(t.ProductID, availabilityIDs); conflict {
+		meta["product_conflict"] = "true"
+	} else if product != "" {
+		meta["product_id"] = product
 	}
 	if year := releaseYear(t.ReleaseDate); year != "" {
 		meta["release_year"] = year
@@ -388,20 +371,17 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 	metadata, _ := json.Marshal(meta)
 	var external string
 	err := tx.NewRaw(`INSERT INTO external_games(id,user_id,storefront,external_id,title,source_metadata) VALUES(?,?,'microsoft-store',?,?,?::jsonb)
- ON CONFLICT(user_id,storefront,external_id) DO UPDATE SET title=excluded.title,updated_at=now(),source_metadata=CASE WHEN (external_games.source_metadata->>'product_conflict')='true' OR (excluded.source_metadata->>'product_id' IS NOT NULL AND external_games.source_metadata->>'product_id'<>excluded.source_metadata->>'product_id') THEN (coalesce(external_games.source_metadata,'{}')-'product_id') || '{"product_conflict":"true"}'::jsonb ELSE coalesce(external_games.source_metadata,'{}')||excluded.source_metadata END RETURNING id`, uuid.NewString(), c.UserID, "xbox:"+c.AccountID+":"+id, t.Name, string(metadata)).Scan(ctx, &external)
+ ON CONFLICT(user_id,storefront,external_id) DO UPDATE SET title=excluded.title,updated_at=now(),source_metadata=CASE WHEN (excluded.source_metadata->>'product_conflict')='true' OR (external_games.source_metadata->>'product_conflict')='true' OR (excluded.source_metadata->>'product_id' IS NOT NULL AND external_games.source_metadata->>'product_id'<>excluded.source_metadata->>'product_id') THEN (coalesce(external_games.source_metadata,'{}')-'product_id') || '{"product_conflict":"true"}'::jsonb ELSE coalesce(external_games.source_metadata,'{}')||excluded.source_metadata END RETURNING id`, uuid.NewString(), c.UserID, "xbox:"+c.AccountID+":"+id, t.Name, string(metadata)).Scan(ctx, &external)
 	if err != nil {
 		return "", err
 	}
-	devices := []string{}
 	rawDevices := []string{}
 	for _, p := range append(t.Devices, t.Platform) {
 		if p != "" && len(p) <= 128 && !slices.Contains(rawDevices, p) {
 			rawDevices = append(rawDevices, p)
 		}
-		if slug := platformSlug(p); slug != "" && !slices.Contains(devices, slug) {
-			devices = append(devices, slug)
-		}
 	}
+	devices, platformConflict := titlePlatforms(t.Name, rawDevices)
 	rawPlatforms, _ := json.Marshal(rawDevices)
 	platforms, _ := json.Marshal(devices)
 	var scid *string
@@ -409,10 +389,10 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 		v := strings.ToLower(t.ServiceConfigID)
 		scid = &v
 	}
-	_, err = tx.NewRaw(`INSERT INTO xbox_titles(account_id,title_id,external_game_id,activity,achievement_title,scid,platforms,category,raw_devices) VALUES(?,?,?,?,?,?,ARRAY(SELECT jsonb_array_elements_text(?::jsonb)),?,ARRAY(SELECT jsonb_array_elements_text(?::jsonb)))
+	_, err = tx.NewRaw(`INSERT INTO xbox_titles(account_id,title_id,external_game_id,activity,achievement_title,scid,platforms,category,platform_conflict,raw_devices) VALUES(?,?,?,?,?,?,ARRAY(SELECT jsonb_array_elements_text(?::jsonb)),?,?,ARRAY(SELECT jsonb_array_elements_text(?::jsonb)))
  ON CONFLICT(account_id,title_id) DO UPDATE SET activity=xbox_titles.activity OR excluded.activity,achievement_title=xbox_titles.achievement_title OR excluded.achievement_title,
  scid_conflict=xbox_titles.scid_conflict OR (xbox_titles.scid IS NOT NULL AND excluded.scid IS NOT NULL AND xbox_titles.scid<>excluded.scid),scid=coalesce(xbox_titles.scid,excluded.scid),
- category=CASE WHEN excluded.category='unknown' OR (excluded.category='game' AND xbox_titles.category IN ('demo','game_preview','application')) THEN xbox_titles.category ELSE excluded.category END,raw_devices=ARRAY(SELECT DISTINCT unnest(xbox_titles.raw_devices || excluded.raw_devices) ORDER BY 1),platforms=ARRAY(SELECT DISTINCT unnest(xbox_titles.platforms || excluded.platforms) ORDER BY 1)`, c.AccountID, id, external, w.Kind == "history", w.Kind == "titles", scid, string(platforms), category, string(rawPlatforms)).Exec(ctx)
+ platform_conflict=xbox_titles.platform_conflict OR excluded.platform_conflict, category=CASE WHEN excluded.category='unknown' OR (excluded.category='game' AND xbox_titles.category IN ('demo','game_preview','application')) THEN xbox_titles.category ELSE excluded.category END,raw_devices=ARRAY(SELECT DISTINCT unnest(xbox_titles.raw_devices || excluded.raw_devices) ORDER BY 1),platforms=ARRAY(SELECT DISTINCT unnest(xbox_titles.platforms || excluded.platforms) ORDER BY 1)`, c.AccountID, id, external, w.Kind == "history", w.Kind == "titles", scid, string(platforms), category, platformConflict, string(rawPlatforms)).Exec(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -420,6 +400,11 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
  SELECT ?,'match',t.title_id FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id
  WHERE t.account_id=? AND t.title_id=? AND e.resolved_igdb_id IS NULL
  AND (t.match_key IS DISTINCT FROM `+matchKeySQL+` OR t.matched_at<=now()-interval '7 days') ON CONFLICT DO NOTHING`, w.RunID, c.AccountID, id).Exec(ctx); err != nil {
+		return "", err
+	}
+	if _, err = tx.NewRaw(`INSERT INTO xbox_sync_work(run_id,kind,title_id)
+ SELECT ?,'store',t.title_id FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id WHERE t.account_id=? AND t.title_id=?
+ AND e.store_link IS NULL AND e.source_metadata->>'product_id' IS NOT NULL ON CONFLICT DO NOTHING`, w.RunID, c.AccountID, id).Exec(ctx); err != nil {
 		return "", err
 	}
 	if scid != nil {
@@ -440,8 +425,9 @@ func project(ctx context.Context, tx bun.Tx, c activeConnection, title string) e
 		ExternalGameID   string
 		Seconds          *int64
 		Earned, Possible *int
+		CollectedAt      *time.Time
 	}
-	if err := tx.NewRaw(`SELECT external_game_id,seconds,earned,possible FROM xbox_titles WHERE account_id=? AND title_id=?`, c.AccountID, title).Scan(ctx, &row); err != nil {
+	if err := tx.NewRaw(`SELECT external_game_id,seconds,earned,possible,coalesce(playtime_at,achievements_at) collected_at FROM xbox_titles WHERE account_id=? AND title_id=?`, c.AccountID, title).Scan(ctx, &row); err != nil {
 		return err
 	}
 	var hours *float64
@@ -449,5 +435,5 @@ func project(ctx context.Context, tx bun.Tx, c activeConnection, title string) e
 		h := float64(*row.Seconds) / 3600
 		hours = &h
 	}
-	return usergame.ObserveLinkedTitle(ctx, tx, c.UserID, row.ExternalGameID, c.AccountID, hours, row.Earned, row.Possible)
+	return usergame.ObserveLinkedTitle(ctx, tx, c.UserID, row.ExternalGameID, c.AccountID, hours, row.Earned, row.Possible, row.CollectedAt)
 }
