@@ -442,11 +442,12 @@ func CleanupExports(ctx context.Context, db *bun.DB) {
 	slog.InfoContext(ctx, "cleanup: cleaned expired exports", "count", len(jobs))
 }
 
-// CleanupUnreferencedGames deletes games with no user_games rows.
+// CleanupUnreferencedGames deletes games with neither collection rows nor manual Xbox matches.
 func CleanupUnreferencedGames(ctx context.Context, db *bun.DB) {
 	result, err := db.NewRaw(
 		`DELETE FROM games
-		 WHERE id NOT IN (SELECT DISTINCT game_id FROM user_games)`,
+		 WHERE NOT EXISTS (SELECT 1 FROM user_games WHERE game_id=games.id)
+           AND NOT EXISTS (SELECT 1 FROM xbox_titles WHERE manual_igdb_id=games.id)`,
 	).Exec(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "cleanup: failed to delete unreferenced games", logging.Cat(logging.CategoryDB), logging.KeyErr, err)

@@ -149,11 +149,11 @@ func TestStoreReferenceProductEvidence(t *testing.T) {
 	"LocalizedProperties":[{"ProductTitle":"Forza Horizon 5","Markets":["FR"]}],
 	"MarketProperties":[{"OriginalReleaseDate":"2021-11-09T00:00:00.0000000Z","Markets":["FR"]}],
 	"Properties":{"IsDemo":false,"XboxConsoleGenCompatible":["ConsoleGen8","ConsoleGen9"]},
-	"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsBundle":false,"IsTrial":false}},"Availabilities":[{"Conditions":{"ClientConditions":{"AllowedPlatforms":[{"PlatformName":"Windows.Xbox"},{"PlatformName":"Windows.Desktop"}]}}}]}]}`
+	"DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsBundle":false,"IsTrial":false}},"Availabilities":[{"Markets":["FR"],"Conditions":{"ClientConditions":{"AllowedPlatforms":[{"PlatformName":"Windows.Xbox"},{"PlatformName":"Windows.Desktop"}]}}}]}]}`
 	for _, test := range []struct{ change, replacement, status string }{
 		{"", "", "verified_fr"},
 		{"2030093255", "99999", "catalog_identity_conflict"},
-		{"XboxTitleId", "OtherIdentity", "store_candidate_unconfirmed"},
+		{"XboxTitleId", "OtherIdentity", "catalog_xbox_title_id_missing"},
 		{"Forza Horizon 5", "Forza Horizon 5 Deluxe", "catalog_edition_conflict"},
 		{"2021-11-09", "2020-11-09", "catalog_edition_conflict"},
 		{`"IsTrial":false`, `"IsTrial":true`, "catalog_edition_conflict"},
@@ -180,5 +180,58 @@ func TestUnknownOriIsReviewOnly(t *testing.T) {
 	}, 2)
 	if level != "probable" || len(candidates) != 1 || candidates[0].ID != 2 {
 		t.Fatal(level, candidates)
+	}
+}
+
+func TestXboxOpaqueMediaWrapper(t *testing.T) {
+	const prefix = "https://images-eds-ssl.xboxlive.com/image?url="
+	const key = "abcdefgh_0123456789ABC.Abcde0123456789abcdefgh_0123456789ABCDEFGH.Abcde012345678"
+	for _, tc := range []struct{ input, reason string }{
+		{prefix + key, ""},
+		{prefix + key + "&format=png&w=128", ""},
+		{prefix + key + "&url=" + key, "query_duplicate"},
+		{prefix + key + "&format=webp", "query_value"},
+		{prefix + "https%3A%2F%2Fexample.com%2Fimage%3Fx%3Dsecret", "wrapper_nested_destination"},
+		{prefix + "http://127.0.0.1/image", "wrapper_nested_destination"},
+		{prefix + "%2F%2F169.254.169.254", "wrapper_nested_destination"},
+		{prefix + "https%253A%252F%252Fexample.com", "wrapper_encoding"},
+		{prefix + "abcdefgh%5F0123456789ABC" + key[22:], "wrapper_encoding"},
+		{prefix + "localhost", "wrapper_key_shape"},
+		{prefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "wrapper_key_shape"},
+		{prefix + "eyJ" + key, "wrapper_key_shape"},
+		{strings.Replace(prefix, "/image?", "/other?", 1) + key, "wrapper_origin_path"},
+		{strings.Replace(prefix, "images-eds-ssl", "images-eds", 1) + key, "wrapper_origin_path"},
+	} {
+		got, reason := inspectAchievementURL(tc.input, nil)
+		if reason != tc.reason || (got != "") != (reason == "") {
+			t.Errorf("reason %q, want %q", reason, tc.reason)
+		}
+	}
+	counts := map[string]int{}
+	_, _ = inspectAchievementURL(prefix+"https%3A%2F%2Fuser%3Asecret%40private.example%2Fimage%3Ftoken%3Dsecret", counts)
+	encoded, err := json.Marshal(counts)
+	if err != nil || strings.Contains(string(encoded), "private.example") || strings.Contains(string(encoded), "secret") ||
+		counts["media_nested_type_url"] != 1 || counts["media_nested_scheme_https"] != 1 ||
+		counts["media_nested_encoding_escaped"] != 1 || counts["media_nested_query_present"] != 1 {
+		t.Fatalf("unexpected anonymous diagnostics: %s (%v)", encoded, err)
+	}
+}
+
+func TestCatalogueIdentityFormats(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{}`, "catalog_alternate_ids_missing"},
+		{`{"AlternateIds":[{"IdType":"LegacyWindowsStoreProductId","Value":"42"}]}`, "catalog_xbox_title_id_missing"},
+		{`{"AlternateIds":[{"IdType":"XboxTitleId","Value":42}]}`, ""},
+		{`{"AlternateIds":[{"IdType":"XboxTitleId","Value":"42"}]}`, ""},
+		{`{"AlternateIds":[{"IdType":"XboxTitleId","Value":null}]}`, "catalog_xbox_title_id_malformed"},
+		{`{"AlternateIds":[{"IdType":"XboxTitleId","Value":"43"}]}`, "catalog_identity_conflict"},
+	} {
+		var p catalogProduct
+		if err := json.Unmarshal([]byte(tc.input), &p); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.identityDiagnostic("42"); got != tc.want {
+			t.Errorf("%s => %q, want %q", tc.input, got, tc.want)
+		}
 	}
 }

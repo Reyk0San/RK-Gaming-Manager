@@ -274,3 +274,33 @@ The operator qualified E.3 at `0c32b79e8f28e48b1ca6d586b7414f734abd4abd`. Both r
 6. E.3.1 requires no schema migration. To roll back, stop the test stack's application and workers and restore the pinned E.3 image. The database, credentials and snapshots remain readable by E.3. E.3.1-added JSON diagnostics may remain until a snapshot is replaced. Restore the verified pre-upgrade dump, storage snapshot and original key when an exact replay of the prior state is required. If the restored refresh grant has since rotated remotely, reconnect through Device Flow on the isolated stack.
 
 [Audit and evidence hierarchy](xbox-network-api-audit.md#e31-observed-limits-and-evidence)
+
+## E.3.2 acceptance on Sanctuary
+
+E.3.1 observed 59 distinct Xbox titles, 44 complete snapshots, 3,103 achievements, 393 locked secrets, 76 unlocked secrets and no secret leak. The operator measured 43 playable durations and 16 unavailable durations. Four syncs produced no duplicate title IDs, invalid duration, failed task or HTTP error. Each used 114 Xbox requests and generally took 72–78 seconds. History coverage remained unknown.
+
+The additive migration `20261029000007_xbox_manual_match` stores the approved IGDB ID on the Xbox account/title row independently of the shared metadata cache. Existing rows labelled manual with a surviving resolved reference are backfilled. The orphan cleanup preserves metadata used by those approvals. An already lost decision cannot be inferred. `matched_igdb_id` remains the user's recorded decision if the metadata reference disappears. `match_diagnostic` reports `manual_metadata_missing`, `manual_reference_conflict` or `manual_history_missing` where applicable. These are account-scoped details.
+
+1. On the isolated `rk-xbox-test` stack, record the E.3.1 image digest and back up PostgreSQL, storage and the corresponding encryption key. Rehearse the restore. Build the candidate and the qualificateur locally from the reviewed checkout.
+
+   ```sh
+   docker build -t rk-gaming-manager:e3.2 .
+   docker build -f deploy/docker/Dockerfile.xbox-access-check --target qualifier -t rk-xbox-check:e3.2 .
+   ```
+
+2. Use the existing test registration's public client ID in `RK_XBOX_CLIENT_ID`. Complete private consent in the terminal. Redirect stdout only. The aggregate JSON does not contain Device Flow codes, image-key values, signed URLs or embedded destinations.
+
+   ```sh
+   umask 077
+   docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges \
+     -e RK_XBOX_CLIENT_ID rk-xbox-check:e3.2 --full --title-id 210179407 > back-4-blood-e32.json
+   docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges \
+     -e RK_XBOX_CLIENT_ID rk-xbox-check:e3.2 --full --title-id 331135949 > doom-eternal-e32.json
+   ```
+
+3. Compare the nested type, encoding, rejection reasons, accepted and withheld counters. Verify that accepted URLs resolve to images on the allowlisted host. If a distinct shape remains rejected, retain only the structural diagnostics for the next review. API responses for locked secrets must omit the illustration, protected name/description and unlock date. Rarity remains unknown when Xbox omits it.
+4. Verify the Grounded decision from the user's saved confirmation or a backup before repairing a lost association. When IGDB 125624 is still in the reviewed candidate set for the same Xbox account and title, the operator can explicitly approve it through `PUT /api/sync/xbox/titles/2105342780/match` with `{"igdb_id":125624}` using the ordinary authenticated API flow. Wait for fresh candidates if the previous list expired. Test Grounded, Back 4 Blood and Forza after sync, scheduled cleanup and application restart. Check that Battlefield 6 and Dead Cells still have distinct Title IDs per platform. Compare the manual zero, collection/projection dates and restoration on Back 4 Blood.
+5. For Forza, inspect the new Store diagnostic after the legacy negative cache entry is rechecked. A link is acceptable only if the product, the exact Xbox Title ID, French base-game availability and platform evidence agree. Confirm the next sync reuses the result and preserves existing links. Review Ori's probable candidate and the two platform conflicts. Keep TitleHub reported as partial when paging coverage is unknown.
+6. For rollback, stop candidate application and worker processes before restoring the pinned E.3.1 image. The down migration removes the durable ID and index. Surviving shared metadata references remain. A decision whose *only* copy is the new durable column would be lost under that down migration. Keep a verified post-upgrade backup before attempting schema reversal. Restore the verified pre-upgrade dump with its matching storage and encryption key for an exact rollback. A refresh grant rotated remotely may require private reauthorization.
+
+The phase F decision depends on confirming protected secret media and manual-match durability in the isolated account. Store fallback may remain explicitly unavailable when evidence is incomplete. Missing rarity and the unresolved Dolphin classification can remain documented limitations. [E.3.2 evidence and diagnostics](xbox-network-api-audit.md#e32-investigation)

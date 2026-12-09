@@ -68,6 +68,7 @@ type TitleView struct {
 	StoreURL           *string         `json:"store_url"`
 	Category           string          `json:"category"`
 	RawDevices         json.RawMessage `json:"raw_devices"`
+	MatchDiagnostic    *string         `json:"match_diagnostic"`
 	MatchLevel         string          `json:"match_level"`
 	Candidates         json.RawMessage `json:"match_candidates"`
 	SyncEnabled        *bool           `json:"sync_from_source"`
@@ -88,14 +89,17 @@ type TitleView struct {
 	Percent            *float64        `json:"percent"`
 }
 
-const titleSelect = `SELECT t.title_id AS id,e.id AS external,e.title AS name,e.resolved_igdb_id AS igdb,t.activity,t.achievement_title,'unknown' AS ownership,CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN 'https://www.xbox.com/fr-FR/games/store/-/' || upper(e.store_link) END store_url,
+const titleSelect = `SELECT t.title_id AS id,e.id AS external,e.title AS name,coalesce(t.manual_igdb_id,e.resolved_igdb_id) AS igdb,t.activity,t.achievement_title,'unknown' AS ownership,CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN 'https://www.xbox.com/fr-FR/games/store/-/' || upper(e.store_link) END store_url,
 CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN coalesce(t.store_diagnostic,'existing_link')
  WHEN e.source_metadata->>'product_conflict'='true' THEN 'ambiguous_product_ids'
  WHEN t.platform_conflict THEN 'platform_conflict'
  WHEN e.source_metadata->>'product_id' IS NULL THEN CASE WHEN t.store_checked_product LIKE 'igdb:%' AND e.resolved_igdb_id IS NOT NULL THEN coalesce(t.store_diagnostic,'missing_product_id') ELSE 'missing_product_id' END
  WHEN t.store_checked_product IS DISTINCT FROM e.source_metadata->>'product_id' THEN 'not_checked'
  ELSE coalesce(t.store_diagnostic,'not_checked') END store_diagnostic,t.store_checked_at,t.platform_conflict,
- linked.collection_platform,linked.projected_at,linked.manual_updated_at,t.category,to_json(t.raw_devices) AS raw_devices,CASE WHEN e.resolved_igdb_id IS NOT NULL AND t.match_level<>'certain' THEN 'manual' ELSE t.match_level END match_level,t.candidates,linked.sync_enabled,to_json(t.platforms) AS platforms,linked.manual_hours,linked.effective_hours,t.last_attempt_at,t.playtime_at,t.achievements_at,t.seconds,CASE WHEN t.minutes_status='observed_zero' THEN 'observed' WHEN left(t.minutes_status,8)='invalid_' THEN 'invalid' ELSE t.minutes_status END minutes_status,coalesce(t.minutes_status,CASE WHEN t.scid IS NULL OR t.scid_conflict THEN 'unavailable' END) minutes_diagnostic,t.achievement_status,t.earned,t.possible,t.score,t.max_score,100.0*t.earned/nullif(t.possible,0) AS percent FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id JOIN external_games e ON e.id=t.external_game_id AND e.user_id=c.user_id
+ linked.collection_platform,linked.projected_at,linked.manual_updated_at,t.category,to_json(t.raw_devices) AS raw_devices,CASE WHEN t.manual_igdb_id IS NOT NULL OR (e.resolved_igdb_id IS NOT NULL AND t.match_level<>'certain') THEN 'manual' ELSE t.match_level END match_level,
+ CASE WHEN t.manual_igdb_id IS NOT NULL AND e.resolved_igdb_id IS NULL THEN 'manual_metadata_missing'
+ WHEN t.manual_igdb_id IS NOT NULL AND t.manual_igdb_id<>e.resolved_igdb_id THEN 'manual_reference_conflict'
+ WHEN t.match_level='manual' AND t.manual_igdb_id IS NULL AND e.resolved_igdb_id IS NULL THEN 'manual_history_missing' END match_diagnostic,t.candidates,linked.sync_enabled,to_json(t.platforms) AS platforms,linked.manual_hours,linked.effective_hours,t.last_attempt_at,t.playtime_at,t.achievements_at,t.seconds,CASE WHEN t.minutes_status='observed_zero' THEN 'observed' WHEN left(t.minutes_status,8)='invalid_' THEN 'invalid' ELSE t.minutes_status END minutes_status,coalesce(t.minutes_status,CASE WHEN t.scid IS NULL OR t.scid_conflict THEN 'unavailable' END) minutes_diagnostic,t.achievement_status,t.earned,t.possible,t.score,t.max_score,100.0*t.earned/nullif(t.possible,0) AS percent FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id JOIN external_games e ON e.id=t.external_game_id AND e.user_id=c.user_id
 LEFT JOIN LATERAL (SELECT max(p.platform) collection_platform,max(o.projected_at) projected_at,max(m.updated_at) FILTER(WHERE m.hours_played IS NOT NULL) manual_updated_at,bool_and(p.sync_from_source) sync_enabled,max(m.hours_played) manual_hours,max(p.hours_played) effective_hours FROM user_game_platforms p
 JOIN user_games g ON g.id=p.user_game_id AND g.user_id=c.user_id LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id=p.id
 LEFT JOIN progress_observations o ON o.user_game_platform_id=p.id AND o.source_account_id=c.account_id::text
@@ -103,7 +107,7 @@ WHERE p.external_game_id=e.id AND p.storefront='microsoft-store' HAVING count(*)
 
 func (b *Backend) Titles(ctx context.Context, user string, offset, limit int, category, level string) ([]TitleView, error) {
 	rows := []TitleView{}
-	err := b.db.NewRaw(titleSelect+" AND (?='' OR t.category=?) AND (?='' OR (e.resolved_igdb_id IS NULL AND t.match_level=?)) ORDER BY e.title,t.title_id LIMIT ? OFFSET ?", user, category, category, level, level, limit, offset).Scan(ctx, &rows)
+	err := b.db.NewRaw(titleSelect+" AND (?='' OR t.category=?) AND (?='' OR (e.resolved_igdb_id IS NULL AND t.manual_igdb_id IS NULL AND t.match_level=?)) ORDER BY e.title,t.title_id LIMIT ? OFFSET ?", user, category, category, level, level, limit, offset).Scan(ctx, &rows)
 	return rows, err
 }
 func (b *Backend) Title(ctx context.Context, user, id string) (TitleView, error) {
@@ -129,7 +133,7 @@ func (b *Backend) Link(ctx context.Context, user, title, platform string, enable
 			return err
 		}
 		var external string
-		if err := tx.NewRaw(`SELECT external_game_id FROM xbox_titles WHERE account_id=? AND title_id=?`, c.AccountID, title).Scan(ctx, &external); err != nil {
+		if err := tx.NewRaw(`SELECT external_game_id FROM xbox_titles WHERE account_id=? AND title_id=? FOR UPDATE`, c.AccountID, title).Scan(ctx, &external); err != nil {
 			return err
 		}
 		var game int
@@ -140,7 +144,7 @@ func (b *Backend) Link(ctx context.Context, user, title, platform string, enable
 		if err := tx.NewRaw(`UPDATE external_games SET resolved_igdb_id=? WHERE id=? AND user_id=? AND (resolved_igdb_id IS NULL OR resolved_igdb_id=?) RETURNING id`, game, external, user, game).Scan(ctx, &matched); err != nil {
 			return err
 		}
-		if _, err := tx.NewRaw("UPDATE xbox_titles SET match_level='manual' WHERE account_id=? AND title_id=?", c.AccountID, title).Exec(ctx); err != nil {
+		if err := tx.NewRaw("UPDATE xbox_titles SET match_level='manual',manual_igdb_id=? WHERE account_id=? AND title_id=? AND (manual_igdb_id IS NULL OR manual_igdb_id=?) RETURNING title_id", game, c.AccountID, title, game).Scan(ctx, &matched); err != nil {
 			return err
 		}
 		return project(ctx, tx, c, title)

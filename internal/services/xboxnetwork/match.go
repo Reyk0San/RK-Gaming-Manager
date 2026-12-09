@@ -146,13 +146,13 @@ func rankMatches(name, category, year string, platforms []string, hits []candida
 
 func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w workItem) (int, string, time.Duration, error) {
 	var title struct {
-		Name, Category, Key, Year string
-		Platforms                 json.RawMessage
-		Fresh, PlatformConflict   bool
-		Confirmed                 int
+		Name, Category, Key, Year              string
+		Platforms                              json.RawMessage
+		Fresh, PlatformConflict, ManualHistory bool
+		Confirmed                              int
 	}
-	err := tx.NewRaw(`SELECT e.title AS name,coalesce(e.source_metadata->>'release_year','') AS "year",t.category,t.platform_conflict,to_json(t.platforms) platforms,k.key,
- (e.resolved_igdb_id IS NOT NULL OR (t.match_key=k.key AND t.matched_at>now()-interval '7 days')) IS TRUE AS fresh,
+	err := tx.NewRaw(`SELECT e.title AS name,coalesce(e.source_metadata->>'release_year','') AS "year",t.category,t.platform_conflict,t.match_level='manual' manual_history,to_json(t.platforms) platforms,k.key,
+ (t.manual_igdb_id IS NOT NULL OR e.resolved_igdb_id IS NOT NULL OR (t.match_key=k.key AND t.matched_at>now()-interval '7 days')) IS TRUE AS fresh,
  coalesce((SELECT CASE WHEN count(DISTINCT other.resolved_igdb_id)=1 THEN min(other.resolved_igdb_id) END FROM external_games other JOIN xbox_titles ot ON ot.external_game_id=other.id WHERE ot.account_id=t.account_id AND ot.match_level='manual' AND ot.store_diagnostic='verified_fr' AND other.store_link=other.source_metadata->>'product_id' AND other.id<>e.id AND other.source_metadata->>'product_id'=e.source_metadata->>'product_id'),0) confirmed
  FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id CROSS JOIN LATERAL (SELECT `+matchKeySQL+` AS key) k WHERE t.account_id=? AND t.title_id=?`, c.AccountID, w.TitleID).Scan(ctx, &title)
 	if err != nil {
@@ -217,11 +217,11 @@ func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w wo
 		return 0, "", 0, err
 	}
 	level, choices := rankMatches(title.Name, title.Category, title.Year, platforms, hits, title.Confirmed)
-	if level == "certain" && (title.PlatformConflict || !fullSearch && title.Confirmed != choices[0].ID) {
+	if level == "certain" && (title.ManualHistory || title.PlatformConflict || !fullSearch && title.Confirmed != choices[0].ID) {
 		level = "probable"
 	}
 	data, _ := json.Marshal(choices)
-	result, err := tx.NewRaw(`UPDATE xbox_titles SET match_key=?,matched_at=now(),match_level=?,candidates=?::jsonb WHERE account_id=? AND title_id=? AND EXISTS (SELECT 1 FROM external_games e WHERE e.id=xbox_titles.external_game_id AND e.resolved_igdb_id IS NULL)`, title.Key, level, string(data), c.AccountID, w.TitleID).Exec(ctx)
+	result, err := tx.NewRaw(`UPDATE xbox_titles SET match_key=?,matched_at=now(),match_level=CASE WHEN match_level='manual' THEN match_level ELSE ? END,candidates=?::jsonb WHERE account_id=? AND title_id=? AND manual_igdb_id IS NULL AND EXISTS (SELECT 1 FROM external_games e WHERE e.id=xbox_titles.external_game_id AND e.resolved_igdb_id IS NULL)`, title.Key, level, string(data), c.AccountID, w.TitleID).Exec(ctx)
 	if err == nil && level == "certain" {
 		n, e := result.RowsAffected()
 		if e != nil {
@@ -241,7 +241,7 @@ func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w wo
 func assignCandidate(ctx context.Context, tx bun.Tx, account, title string, id int, manual bool) error {
 	var item candidate
 	var raw string
-	err := tx.NewRaw(`SELECT item::text FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id CROSS JOIN LATERAL jsonb_array_elements(t.candidates) item WHERE t.match_key=`+matchKeySQL+` AND t.account_id=? AND t.title_id=? AND (item->>'id')::int=? FOR UPDATE OF t`, account, title, id).Scan(ctx, &raw)
+	err := tx.NewRaw(`SELECT item::text FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id CROSS JOIN LATERAL jsonb_array_elements(t.candidates) item WHERE t.match_key=`+matchKeySQL+` AND t.account_id=? AND t.title_id=? AND (item->>'id')::int=? AND (t.manual_igdb_id IS NULL OR t.manual_igdb_id=(item->>'id')::int) FOR UPDATE OF t`, account, title, id).Scan(ctx, &raw)
 	if err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ func assignCandidate(ctx context.Context, tx bun.Tx, account, title string, id i
 		return sql.ErrNoRows
 	}
 	if manual {
-		_, err = tx.NewRaw("UPDATE xbox_titles SET match_level='manual' WHERE account_id=? AND title_id=?", account, title).Exec(ctx)
+		_, err = tx.NewRaw("UPDATE xbox_titles SET match_level='manual',manual_igdb_id=? WHERE account_id=? AND title_id=?", id, account, title).Exec(ctx)
 	}
 	return err
 }

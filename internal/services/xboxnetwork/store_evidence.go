@@ -1,6 +1,7 @@
 package xboxnetwork
 
 import (
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"slices"
@@ -43,7 +44,7 @@ func referenceProduct(links []string) (string, string) {
 
 type catalogProduct struct {
 	ProductID, ProductType, ProductKind string
-	AlternateIDs                        []struct{ IDType, Value string }
+	AlternateIDs                        []catalogAlternateID
 	LocalizedProperties                 []struct {
 		ProductTitle string
 		Markets      []string
@@ -61,6 +62,7 @@ type catalogProduct struct {
 			Properties struct{ IsBundle, IsTrial *bool }
 		}
 		Availabilities []struct {
+			Markets    []string
 			Conditions struct {
 				ClientConditions struct {
 					AllowedPlatforms []struct{ PlatformName string }
@@ -75,34 +77,72 @@ type storeEvidence struct {
 	Platforms                     []string
 }
 
+type catalogAlternateID struct {
+	IDType string
+	Value  json.RawMessage
+}
+
+func (id catalogAlternateID) titleID() string {
+	var title string
+	if json.Unmarshal(id.Value, &title) != nil {
+		title = string(id.Value)
+	}
+	if !numericClaim.MatchString(title) {
+		return ""
+	}
+	return title
+}
+
 func (product catalogProduct) conflictsWithTitle(titleID string) bool {
-	return slices.ContainsFunc(product.AlternateIDs, func(id struct{ IDType, Value string }) bool {
-		return strings.EqualFold(id.IDType, "XboxTitleId") && id.Value != titleID
+	return slices.ContainsFunc(product.AlternateIDs, func(id catalogAlternateID) bool {
+		return strings.EqualFold(id.IDType, "XboxTitleId") && id.titleID() != titleID
 	})
 }
 
-func (product catalogProduct) validateReference(evidence storeEvidence) string {
+func (product catalogProduct) identityDiagnostic(titleID string) string {
+	if len(product.AlternateIDs) == 0 {
+		return "catalog_alternate_ids_missing"
+	}
 	hasTitleID := false
 	for _, id := range product.AlternateIDs {
-		if strings.EqualFold(id.IDType, "XboxTitleId") {
-			if id.Value != evidence.TitleID {
-				return "catalog_identity_conflict"
-			}
-			hasTitleID = true
+		if !strings.EqualFold(id.IDType, "XboxTitleId") {
+			continue
 		}
+		actual := id.titleID()
+		if actual == "" {
+			return "catalog_xbox_title_id_malformed"
+		}
+		if actual != titleID {
+			return "catalog_identity_conflict"
+		}
+		hasTitleID = true
 	}
 	if !hasTitleID {
-		return "store_candidate_unconfirmed"
+		return "catalog_xbox_title_id_missing"
 	}
-	if product.ProductKind != "Game" || product.ProductType != "Game" || product.Properties.IsDemo == nil || *product.Properties.IsDemo ||
+	return ""
+}
+
+func (product catalogProduct) validateReference(evidence storeEvidence) string {
+	if diagnostic := product.identityDiagnostic(evidence.TitleID); diagnostic != "" {
+		return diagnostic
+	}
+	if product.ProductKind == "" || product.ProductType == "" || product.Properties.IsDemo == nil {
+		return "catalog_product_type_missing"
+	}
+	if product.ProductKind != "Game" || product.ProductType != "Game" || *product.Properties.IsDemo ||
 		(evidence.Category != "game" && evidence.Category != "unknown") {
 		return "catalog_edition_conflict"
 	}
-	hasName := false
+	hasName, marketName := false, false
 	for _, localized := range product.LocalizedProperties {
-		if slices.Contains(localized.Markets, "FR") && normalizedName(localized.ProductTitle) == normalizedName(evidence.Name) {
-			hasName = true
+		if slices.Contains(localized.Markets, "FR") && strings.TrimSpace(localized.ProductTitle) != "" {
+			marketName = true
+			hasName = hasName || normalizedName(localized.ProductTitle) == normalizedName(evidence.Name)
 		}
+	}
+	if !marketName {
+		return "catalog_fr_title_missing"
 	}
 	if !hasName {
 		return "catalog_edition_conflict"
@@ -120,15 +160,25 @@ func (product catalogProduct) validateReference(evidence storeEvidence) string {
 	if !market {
 		return "product_not_in_fr_catalogue"
 	}
+	if len(product.DisplaySkuAvailabilities) == 0 {
+		return "catalog_sku_missing"
+	}
 	available := map[string]bool{}
-	baseSKU := false
+	baseSKU, qualifiedSKU := false, false
 	for _, sku := range product.DisplaySkuAvailabilities {
 		p := sku.Sku.Properties
-		if p.IsBundle == nil || p.IsTrial == nil || *p.IsBundle || *p.IsTrial {
+		if p.IsBundle == nil || p.IsTrial == nil {
+			continue
+		}
+		qualifiedSKU = true
+		if *p.IsBundle || *p.IsTrial {
 			continue
 		}
 		baseSKU = true
 		for _, availability := range sku.Availabilities {
+			if !slices.Contains(availability.Markets, "FR") {
+				continue
+			}
 			for _, platform := range availability.Conditions.ClientConditions.AllowedPlatforms {
 				switch platform.PlatformName {
 				case "Windows.Desktop":
@@ -140,10 +190,16 @@ func (product catalogProduct) validateReference(evidence storeEvidence) string {
 			}
 		}
 	}
+	if !qualifiedSKU {
+		return "catalog_sku_flags_missing"
+	}
 	if !baseSKU {
 		return "catalog_edition_conflict"
 	}
-	if len(evidence.Platforms) == 0 || slices.ContainsFunc(evidence.Platforms, func(p string) bool { return !available[p] }) {
+	if len(evidence.Platforms) == 0 || len(available) == 0 {
+		return "catalog_platform_evidence_missing"
+	}
+	if slices.ContainsFunc(evidence.Platforms, func(p string) bool { return !available[p] }) {
 		return "catalog_platform_conflict"
 	}
 	return "verified_fr"

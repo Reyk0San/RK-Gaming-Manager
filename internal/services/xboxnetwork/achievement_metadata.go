@@ -77,6 +77,31 @@ func recordMedia(counts map[string]int, dimension, value string) {
 	}
 }
 
+func recordMediaHost(counts map[string]int, dimension, host string) {
+	host = strings.ToLower(host)
+	// Fixed vocabulary only. A provider-controlled host or parameter name can
+	// itself carry credentials or private identifiers.
+	switch host {
+	case "images-eds-ssl.xboxlive.com", "images-eds.xboxlive.com", "dlassets-ssl.xboxlive.com",
+		"store-images.s-microsoft.com", "store-images.microsoft.com", "media.xboxlive.com", "achievement-images.xboxlive.com",
+		"xboxlive.com", "xbox.com", "www.xbox.com", "microsoft.com", "www.microsoft.com":
+		recordMedia(counts, dimension, host)
+	case "":
+		recordMedia(counts, dimension, "none")
+	default:
+		switch {
+		case strings.HasSuffix(host, ".xboxlive.com"):
+			recordMedia(counts, dimension, "other_xboxlive")
+		case strings.HasSuffix(host, ".xbox.com"):
+			recordMedia(counts, dimension, "other_xbox")
+		case strings.HasSuffix(host, ".microsoft.com"):
+			recordMedia(counts, dimension, "other_microsoft")
+		default:
+			recordMedia(counts, dimension, "other")
+		}
+	}
+}
+
 func inspectAchievementURL(value string, counts map[string]int) (string, string) {
 	if len(value) > 2048 {
 		return "", "url_too_long"
@@ -99,28 +124,10 @@ func inspectAchievementURL(value string, counts map[string]int) (string, string)
 	}
 	recordMedia(counts, "scheme", scheme)
 	host := strings.ToLower(uri.Hostname())
-	// Fixed vocabulary only. A provider-controlled host or parameter name can
-	// itself carry credentials or private identifiers.
-	switch host {
-	case "images-eds-ssl.xboxlive.com", "images-eds.xboxlive.com", "dlassets-ssl.xboxlive.com",
-		"store-images.s-microsoft.com", "store-images.microsoft.com", "media.xboxlive.com", "achievement-images.xboxlive.com",
-		"xboxlive.com", "xbox.com", "www.xbox.com", "microsoft.com", "www.microsoft.com":
-		recordMedia(counts, "host", host)
-	case "":
-		recordMedia(counts, "host", "none")
-	default:
-		switch {
-		case strings.HasSuffix(host, ".xboxlive.com"):
-			recordMedia(counts, "host", "other_xboxlive")
-		case strings.HasSuffix(host, ".xbox.com"):
-			recordMedia(counts, "host", "other_xbox")
-		case strings.HasSuffix(host, ".microsoft.com"):
-			recordMedia(counts, "host", "other_microsoft")
-		default:
-			recordMedia(counts, "host", "other")
-		}
-	}
+	recordMediaHost(counts, "host", host)
 	query, queryErr := url.ParseQuery(uri.RawQuery)
+	wrapper := host == "images-eds-ssl.xboxlive.com" && uri.EscapedPath() == "/image"
+	wrapped := query.Has("url")
 	unexpected := false
 	for key := range query {
 		switch key {
@@ -129,7 +136,7 @@ func inspectAchievementURL(value string, counts map[string]int) (string, string)
 		default:
 			recordMedia(counts, "key", "other")
 		}
-		unexpected = unexpected || (key != "w" && key != "h")
+		unexpected = unexpected || (key != "w" && key != "h" && !(wrapper && wrapped && (key == "url" || key == "format")))
 	}
 	switch {
 	case uri.Scheme == "":
@@ -155,15 +162,43 @@ func inspectAchievementURL(value string, counts map[string]int) (string, string)
 		path.Clean(uri.Path) != uri.Path || strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") {
 		return "", "invalid_path"
 	}
+	if wrapped {
+		encoding := "plain"
+		if strings.ContainsAny(uri.RawQuery, "%+") {
+			encoding = "escaped"
+		}
+		recordMedia(counts, "nested_encoding", encoding)
+		if !wrapper {
+			return "", "wrapper_origin_path"
+		}
+		if len(query["url"]) != 1 {
+			return "", "query_duplicate"
+		}
+		if reason := validateImageKey(query.Get("url"), counts); reason != "" {
+			return "", reason
+		}
+		if encoding != "plain" {
+			return "", "wrapper_encoding"
+		}
+	}
 	if queryErr != nil {
 		return "", "invalid_query"
 	}
 	if unexpected {
 		return "", "query_key"
 	}
-	for _, values := range query {
+	for key, values := range query {
 		if len(values) != 1 {
 			return "", "query_duplicate"
+		}
+		switch key {
+		case "url":
+			continue
+		case "format":
+			if values[0] != "png" {
+				return "", "query_value"
+			}
+			continue
 		}
 		size, err := strconv.Atoi(values[0])
 		if err != nil || size < 1 || size > 4096 || strconv.Itoa(size) != values[0] {

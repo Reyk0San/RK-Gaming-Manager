@@ -400,7 +400,7 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 	}
 	if _, err = tx.NewRaw(`INSERT INTO xbox_sync_work(run_id,kind,title_id)
  SELECT ?,'match',t.title_id FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id
- WHERE t.account_id=? AND t.title_id=? AND e.resolved_igdb_id IS NULL
+ WHERE t.account_id=? AND t.title_id=? AND e.resolved_igdb_id IS NULL AND t.manual_igdb_id IS NULL
  AND (t.match_key IS DISTINCT FROM `+matchKeySQL+` OR t.matched_at<=now()-interval '7 days') ON CONFLICT DO NOTHING`, w.RunID, c.AccountID, id).Exec(ctx); err != nil {
 		return "", err
 	}

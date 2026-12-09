@@ -238,7 +238,7 @@ func (b *Backend) settle(ctx context.Context, tx bun.Tx, c activeConnection, run
 	if due == nil {
 		if _, err := tx.NewRaw(`UPDATE xbox_sync_runs r SET summary=(SELECT jsonb_build_object(
    'discovered',count(*),'new',count(*) FILTER(WHERE rt.is_new),'existing',count(*) FILTER(WHERE NOT rt.is_new),
-   'matched',count(e.resolved_igdb_id),'unmatched',count(*)-count(e.resolved_igdb_id),'ambiguous',count(*) FILTER(WHERE e.resolved_igdb_id IS NULL AND t.match_level='ambiguous'),
+   'matched',count(coalesce(t.manual_igdb_id,e.resolved_igdb_id)),'unmatched',count(*)-count(coalesce(t.manual_igdb_id,e.resolved_igdb_id)),'ambiguous',count(*) FILTER(WHERE e.resolved_igdb_id IS NULL AND t.manual_igdb_id IS NULL AND t.match_level='ambiguous'),
    'minutes_valid',count(*) FILTER(WHERE m.outcome='complete' AND t.minutes_status IN ('observed','observed_zero')),
    'minutes_missing',count(*) FILTER(WHERE m.run_id IS NULL OR t.minutes_status IN ('absent','unavailable')),
    'minutes_errors',count(*) FILTER(WHERE m.run_id IS NOT NULL AND m.outcome <> 'complete' AND t.minutes_status NOT IN ('absent','unavailable') AND left(t.minutes_status,8)<>'invalid_'),

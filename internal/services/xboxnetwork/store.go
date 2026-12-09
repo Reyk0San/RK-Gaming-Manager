@@ -100,9 +100,9 @@ func (b *Backend) resolveStore(ctx context.Context, tx bun.Tx, c activeConnectio
 	}
 	if err := tx.NewRaw(`SELECT coalesce(e.source_metadata->>'product_id','') product, e.title name,t.category,
  coalesce(e.source_metadata->>'release_year','') AS "year", to_json(t.platforms) platforms,
- CASE WHEN t.match_level='manual' THEN coalesce(e.resolved_igdb_id,0) ELSE 0 END igdb, k.cache_key,
+ CASE WHEN t.match_level='manual' AND (t.manual_igdb_id IS NULL OR t.manual_igdb_id=e.resolved_igdb_id) THEN coalesce(e.resolved_igdb_id,0) ELSE 0 END igdb, k.cache_key,
  (e.store_link IS NOT NULL OR t.platform_conflict OR coalesce(e.source_metadata->>'product_conflict','')='true'
- OR (t.store_checked_product=k.cache_key AND t.store_checked_at>now()-CASE WHEN t.store_diagnostic='external_reference_unavailable' THEN interval '1 hour' ELSE interval '7 days' END)) IS TRUE AS skip
+ OR (t.store_diagnostic IS DISTINCT FROM 'store_candidate_unconfirmed' AND t.store_checked_product=k.cache_key AND t.store_checked_at>now()-CASE WHEN t.store_diagnostic='external_reference_unavailable' THEN interval '1 hour' ELSE interval '7 days' END)) IS TRUE AS skip
  FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id
  CROSS JOIN LATERAL (SELECT coalesce(e.source_metadata->>'product_id', 'igdb:'||coalesce(e.resolved_igdb_id,0)||':'||t.category||':'||t.platforms::text||':'||e.title||':'||coalesce(e.source_metadata->>'release_year','')) cache_key) k
  WHERE t.account_id=? AND t.title_id=?`, c.AccountID, w.TitleID).Scan(ctx, &row); err != nil {

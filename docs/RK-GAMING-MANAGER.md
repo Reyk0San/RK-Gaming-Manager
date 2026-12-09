@@ -378,3 +378,5 @@ Use a separate project, application image built locally from the reviewed PR, HT
 For the E.3 qualification in `rk-xbox-test`, keep the deployment local and run the bounded metadata diagnostic with the test registration. Compare collection time against projection time before approving the next phase. The additive migration 06 can be reverted independently of the Xbox account schema. [E.3 checks, migration and rollback](xbox-network.md#e3-enrichment-and-isolated-qualification)
 
 The E.3.1 procedure uses a private, bounded qualification run on `rk-xbox-test` to distinguish rejected Xbox asset formats and verify French Store identities. It uses the E.3 schema and can be reverted to the pinned E.3 image. [Build, qualification and rollback instructions](xbox-network.md#e31-qualification-on-truenas-scale)
+
+E.3.2 adds a durable Xbox match decision and a bounded image-key decoder. Qualify the isolated Dockge stack after migration 07 and keep both pre-upgrade and post-upgrade backups if schema rollback is planned. [Isolated build, verification, and rollback](xbox-network.md#e32-acceptance-on-sanctuary)

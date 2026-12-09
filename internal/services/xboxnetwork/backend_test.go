@@ -68,11 +68,11 @@ func TestBackendLifecycle(t *testing.T) {
 	}
 	execSQL(`INSERT INTO users(id,username,password_hash) VALUES ('owner','owner','x'),('other','other','x')`)
 	execSQL(`INSERT INTO external_games(id,user_id,storefront,external_id,title) VALUES('steam-ref','owner','steam','42','Steam')`)
-	execSQL(`INSERT INTO games(id,title,igdb_platform_ids) VALUES(9,'First','[49,169,6]')`)
+	execSQL(`INSERT INTO games(id,title,igdb_platform_ids) VALUES(9,'First','[49,169,6]'),(10,'Second','[49]')`)
 	execSQL(`INSERT INTO user_games(id,user_id,game_id) VALUES('ug','owner',9)`)
 	execSQL(`INSERT INTO user_game_platforms(id,user_game_id,platform,storefront,hours_played) VALUES('p','ug','xbox-one','microsoft-store',0)`)
 	execSQL(`INSERT INTO progress_manual_overrides(user_game_platform_id,hours_played) VALUES('p',0)`)
-	for _, name := range []string{"06_xbox_enrichment.down", "05_xbox_diagnostics.down", "04_xbox_network.down", "04_xbox_network.up", "05_xbox_diagnostics.up", "06_xbox_enrichment.up"} {
+	for _, name := range []string{"07_xbox_manual_match.down", "06_xbox_enrichment.down", "05_xbox_diagnostics.down", "04_xbox_network.down", "04_xbox_network.up", "05_xbox_diagnostics.up", "06_xbox_enrichment.up", "07_xbox_manual_match.up"} {
 		raw, e := migrations.FS.ReadFile("202610290000" + name + ".sql")
 		if e != nil {
 			t.Fatal(e)
@@ -142,7 +142,7 @@ func TestBackendLifecycle(t *testing.T) {
 			} else if req.URL.Query().Get("titleId") == "100" {
 				body = `{"achievements":[],"pagingInfo":{"totalRecords":0}}`
 			} else if req.URL.Query().Get("continuationToken") == "" {
-				body = `{"achievements":[{"id":"a","serviceConfigId":"11111111-1111-4111-8111-111111111111","titleAssociations":[{"id":99}],"isSecret":true,"progressState":"NotStarted","name":"SPOILER","lockedDescription":"SPOILER","mediaAssets":[{"type":"Icon","url":"https://dlassets-ssl.xboxlive.com/SPOILER"}],"rewards":[{"type":"Gamerscore","value":"20"}]}],"pagingInfo":{"continuationToken":"next","totalRecords":2}}`
+				body = `{"achievements":[{"id":"a","serviceConfigId":"11111111-1111-4111-8111-111111111111","titleAssociations":[{"id":99}],"isSecret":true,"progressState":"NotStarted","name":"SPOILER","lockedDescription":"SPOILER","progression":{"timeUnlocked":"1999-01-01T00:00:00Z"},"mediaAssets":[{"type":"Icon","url":"https://images-eds-ssl.xboxlive.com/image?url=SPOILER_0123456789ABC.Abcde0123456789abcdefgh_0123456789ABCDEFGH.Abcde012345678"}],"rewards":[{"type":"Gamerscore","value":"20"}]}],"pagingInfo":{"continuationToken":"next","totalRecords":2}}`
 			} else if partial.Load() {
 				body = `{"achievements":[],"pagingInfo":{"totalRecords":2}}`
 			} else {
@@ -157,7 +157,7 @@ func TestBackendLifecycle(t *testing.T) {
 				body = `{"Products":[{"ProductId":"9ZZZZZZ00000","ProductKind":"Game","ProductType":"Game",
    "AlternateIds":[{"IdType":"XboxTitleId","Value":"100"}],"LocalizedProperties":[{"ProductTitle":"Second","Markets":["FR"]}],
    "MarketProperties":[{"Markets":["FR"]}],"Properties":{"IsDemo":false,"XboxConsoleGenCompatible":["ConsoleGen8"]},
-   "DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsBundle":false,"IsTrial":false}},"Availabilities":[{"Conditions":{"ClientConditions":{"AllowedPlatforms":[{"PlatformName":"Windows.Xbox"}]}}}]}]}]}`
+   "DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsBundle":false,"IsTrial":false}},"Availabilities":[{"Markets":["FR"],"Conditions":{"ClientConditions":{"AllowedPlatforms":[{"PlatformName":"Windows.Xbox"}]}}}]}]}]}`
 			}
 		case "userstats.xboxlive.com":
 			body = `{"statlistscollection":[{"stats":[{"xuid":"42","scid":"11111111-1111-4111-8111-111111111111","name":"MinutesPlayed","value":"60"}]}]}`
@@ -245,7 +245,7 @@ func TestBackendLifecycle(t *testing.T) {
 		t.Fatal("verified Store link and normalized device", first)
 	}
 	items, err := b.Achievements(ctx, "owner", "99", 0, 10)
-	if err != nil || strings.Contains(string(items), "SPOILER") || !strings.Contains(string(items), `"accepted": 1`) || !strings.Contains(string(items), `"withheld": 1`) || !strings.Contains(string(items), `"rarity": 0`) {
+	if err != nil || (strings.Contains(string(items), "SPOILER") || strings.Contains(string(items), "1999-01-01")) || !strings.Contains(string(items), `"accepted": 1`) || !strings.Contains(string(items), `"withheld": 1`) || !strings.Contains(string(items), `"rarity": 0`) {
 		t.Fatal("invalid secret projection", err)
 	}
 	state, err := b.State(ctx, "owner")
@@ -300,9 +300,12 @@ func TestBackendLifecycle(t *testing.T) {
 	if err = b.Link(ctx, "owner", "99", "p", &enabled); err != nil {
 		t.Fatal(err)
 	}
-	execSQL(`INSERT INTO games(id,title) VALUES(10,'Second')`)
-	execSQL(`UPDATE external_games SET resolved_igdb_id=10 WHERE id IN (SELECT external_game_id FROM xbox_titles WHERE title_id='100')`)
-	execSQL(`UPDATE xbox_titles SET match_level='manual' WHERE title_id='100'`)
+	if err = b.Approve(ctx, "owner", "100", 10); err != nil {
+		t.Fatal("approve title without a collection row", err)
+	}
+	// E.3.1 cached a generic negative outcome for this exact evidence.
+	execSQL(`UPDATE xbox_titles SET store_diagnostic='store_candidate_unconfirmed',store_checked_at=now(),
+ store_checked_product='igdb:10:unknown:{xbox-one}:Second:' WHERE title_id='100'`)
 	refs := &fixtureStoreReferences{}
 	b.catalog = refs
 	partial.Store(true)
@@ -339,7 +342,7 @@ func TestBackendLifecycle(t *testing.T) {
 	// Rehearse the diagnostics migration with historical Xbox, Steam and
 	// manual data in place, independently of the fresh-schema migration.
 	for _, direction := range []string{"down", "up"} {
-		raw, err := migrations.FS.ReadFile("20261029000006_xbox_enrichment." + direction + ".sql")
+		raw, err := migrations.FS.ReadFile("20261029000007_xbox_manual_match." + direction + ".sql")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -351,6 +354,13 @@ func TestBackendLifecycle(t *testing.T) {
 		if err != nil || !preserved {
 			t.Fatal("historical progress after "+direction, err)
 		}
+		if direction == "up" {
+			var matching int
+			if err = db.NewRaw("SELECT count(*) FROM xbox_titles WHERE (title_id='99' AND manual_igdb_id=9) OR (title_id='100' AND manual_igdb_id=10)").Scan(ctx, &matching); err != nil || matching != 2 {
+				t.Fatal("manual decisions not backfilled", matching, err)
+			}
+		}
+
 	}
 	absent.Store(false)
 	minutesZero.Store(true)
@@ -376,6 +386,24 @@ func TestBackendLifecycle(t *testing.T) {
 	if runErr != nil || latest[0].CatalogRequests != 0 || refs.calls != 1 {
 		t.Fatal("verified link should be reused", runErr, refs.calls)
 	}
+	// The old schema used ON DELETE SET NULL. Exercise that path directly,
+	// then read through a fresh backend like an application restart.
+	execSQL("DELETE FROM games WHERE id=10")
+	execSQL(`UPDATE xbox_titles SET candidates='[{"id":11},{"id":12}]'::jsonb,match_level='ambiguous' WHERE title_id='100'`)
+	restarted := NewBackend(db, key, &config.Config{})
+	second, err = restarted.Title(ctx, "owner", "100")
+	if err != nil || second.IGDB == nil || *second.IGDB != 10 || second.MatchLevel != "manual" || second.MatchDiagnostic == nil || *second.MatchDiagnostic != "manual_metadata_missing" {
+		t.Fatal(second, err)
+	}
+	execSQL("UPDATE xbox_titles SET candidates='[]' WHERE title_id='100'")
+	if err = b.Queue(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	second, err = restarted.Title(ctx, "owner", "100")
+	if err != nil || second.IGDB == nil || *second.IGDB != 10 || second.MatchLevel != "manual" || second.MatchDiagnostic == nil || *second.MatchDiagnostic != "manual_metadata_missing" {
+		t.Fatal(second, err)
+	}
 	b.catalog = nil
 	// Public reference values from the operator's E.3 qualification, applied
 	// to an isolated synthetic account with no real owner or credential data.
@@ -393,6 +421,23 @@ func TestBackendLifecycle(t *testing.T) {
 		reference.Earned == nil || *reference.Earned != 15 || *reference.Possible != 93 || *reference.Score != 220 || *reference.MaxScore != 1380 ||
 		reference.CollectionPlatform == nil || *reference.CollectionPlatform != "xbox-one" || reference.Ownership != "unknown" {
 		t.Fatal(reference, err)
+	}
+	// The same approved IGDB game can describe two Xbox Network titles.
+	// A PC record with no report must stay separate from the console snapshot.
+	execSQL(`INSERT INTO games(id,title) VALUES(317407,'Battlefield 6')`)
+	execSQL(`INSERT INTO external_games(id,user_id,storefront,external_id,title,resolved_igdb_id) VALUES
+ ('bf-pc','owner','microsoft-store','reference-1786930119','Battlefield 6',317407),
+ ('bf-xbox','owner','microsoft-store','reference-1840884885','Battlefield 6',317407)`)
+	execSQL(`INSERT INTO xbox_titles(account_id,title_id,external_game_id,manual_igdb_id,match_level,seconds,earned,possible,platforms)
+ SELECT c.account_id,v.title_id,v.external_game_id,317407,'manual',v.seconds,v.earned,v.possible,ARRAY[v.platform]
+ FROM xbox_connections c CROSS JOIN (VALUES
+ ('1786930119','bf-pc',NULL::bigint,NULL::int,NULL::int,'pc-windows'),
+ ('1840884885','bf-xbox',30180,14,53,'xbox-series')) v(title_id,external_game_id,seconds,earned,possible,platform) WHERE c.user_id='owner'`)
+	pc, pcErr := b.Title(ctx, "owner", "1786930119")
+	console, consoleErr := b.Title(ctx, "owner", "1840884885")
+	if pcErr != nil || consoleErr != nil || pc.External == console.External || pc.Seconds != nil || pc.Earned != nil || console.Seconds == nil || *console.Seconds != 30180 ||
+		console.Earned == nil || *console.Earned != 14 || console.Possible == nil || *console.Possible != 53 || pc.IGDB == nil || console.IGDB == nil || *pc.IGDB != *console.IGDB {
+		t.Fatal("Xbox Title IDs lost independent progress", pc, console, pcErr, consoleErr)
 	}
 	blocked.Store(true)
 	if err = b.Queue(ctx, "owner"); err != nil {
