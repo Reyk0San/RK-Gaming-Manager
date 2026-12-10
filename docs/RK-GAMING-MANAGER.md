@@ -380,3 +380,5 @@ For the E.3 qualification in `rk-xbox-test`, keep the deployment local and run t
 The E.3.1 procedure uses a private, bounded qualification run on `rk-xbox-test` to distinguish rejected Xbox asset formats and verify French Store identities. It uses the E.3 schema and can be reverted to the pinned E.3 image. [Build, qualification and rollback instructions](xbox-network.md#e31-qualification-on-truenas-scale)
 
 E.3.2 adds a durable Xbox match decision and a bounded image-key decoder. Qualify the isolated Dockge stack after migration 07 and keep both pre-upgrade and post-upgrade backups if schema rollback is planned. [Isolated build, verification, and rollback](xbox-network.md#e32-acceptance-on-sanctuary)
+
+F.1 introduces the Xbox Network account card under Sync. Use the isolated `rk-xbox-test` stack, keep the E.3.2 image available and qualify connection, reauthorization and disconnection before advancing to the next frontend phase. [F.1 account qualification and rollback](xbox-network.md#f1-account-connection-on-sanctuary)
