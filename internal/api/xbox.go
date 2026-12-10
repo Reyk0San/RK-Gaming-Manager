@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/drzero42/nexorious/internal/auth"
 	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
@@ -22,6 +24,12 @@ func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
 			data, err := fn(c, user)
 			if errors.Is(err, sql.ErrNoRows) {
 				return echo.NewHTTPError(404, "Xbox resource unavailable")
+			}
+			if errors.Is(err, xboxnetwork.ErrInvalidSelection) {
+				return echo.NewHTTPError(400, "The selected game, platform or ownership is incompatible")
+			}
+			if errors.Is(err, xboxnetwork.ErrSelectionChanged) {
+				return echo.NewHTTPError(409, "The Xbox connection or title changed. Refresh and review your selection.")
 			}
 			var httpErr *echo.HTTPError
 			if errors.As(err, &httpErr) {
@@ -57,6 +65,30 @@ func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
 		return map[string]string{"status": "scheduled"}, b.Queue(c.Request().Context(), u)
 	}))
 	g.GET("/sync", handle(200, func(c *echo.Context, u string) (any, error) { return b.Runs(c.Request().Context(), u) }))
+	g.GET("/discovery", handle(200, func(c *echo.Context, u string) (any, error) {
+		offset, limit, err := achievementPagination(c)
+		if err != nil {
+			return nil, err
+		}
+		q := xboxnetwork.DiscoveryQuery{Offset: offset, Limit: limit, Search: strings.TrimSpace(c.QueryParam("search")),
+			Platform: c.QueryParam("platform"), Category: c.QueryParam("category"), Match: c.QueryParam("match"),
+			Linked: c.QueryParam("linked"), Conflict: c.QueryParam("conflict"), Sort: c.QueryParam("sort")}
+		if len(q.Search) > 400 || !slices.Contains([]string{"", "xbox-one", "xbox-series", "pc-windows"}, q.Platform) ||
+			!slices.Contains([]string{"", "game", "demo", "game_preview", "application", "unknown"}, q.Category) ||
+			!slices.Contains([]string{"", "confirmed", "probable", "ambiguous", "none"}, q.Match) ||
+			!slices.Contains([]string{"", "yes", "no"}, q.Linked) || !slices.Contains([]string{"", "yes", "no"}, q.Conflict) ||
+			!slices.Contains([]string{"", "name", "playtime", "achievements"}, q.Sort) {
+			return nil, echo.NewHTTPError(400, "invalid Xbox discovery filters")
+		}
+		return b.Discovery(c.Request().Context(), u, q)
+	}))
+	g.POST("/titles/:title/import", handle(200, func(c *echo.Context, u string) (any, error) {
+		var in xboxnetwork.ImportSelection
+		if err := c.Bind(&in); err != nil {
+			return nil, echo.NewHTTPError(400, "invalid Xbox import selection")
+		}
+		return b.Import(c.Request().Context(), u, c.Param("title"), in)
+	}))
 	g.GET("/titles", handle(200, func(c *echo.Context, u string) (any, error) {
 		o, l, e := achievementPagination(c)
 		if e != nil {
@@ -88,10 +120,15 @@ func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
 	}))
 	g.PUT("/titles/:title/match", handle(204, func(c *echo.Context, u string) (any, error) {
 		var in struct {
-			ID int `json:"igdb_id"`
+			ID     int    `json:"igdb_id"`
+			Epoch  string `json:"epoch"`
+			Manual bool   `json:"manual"`
 		}
 		if err := c.Bind(&in); err != nil || in.ID <= 0 {
 			return nil, echo.NewHTTPError(400, "invalid IGDB candidate")
+		}
+		if in.Epoch != "" || in.Manual {
+			return nil, b.ApproveSelection(c.Request().Context(), u, c.Param("title"), in.Epoch, in.ID, in.Manual)
 		}
 		return nil, b.Approve(c.Request().Context(), u, c.Param("title"), in.ID)
 	}))

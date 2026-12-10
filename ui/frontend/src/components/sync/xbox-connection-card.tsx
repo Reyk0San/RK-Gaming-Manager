@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { Copy, ExternalLink, Loader2, UserRound } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -202,6 +203,11 @@ export function XboxConnectionCard({ userId }: { userId: string }) {
               </p>
             )}
             <div className="flex flex-wrap gap-2">
+              {connected && (
+                <Button asChild size="sm">
+                  <Link to="/sync/xbox">Discover Xbox titles</Link>
+                </Button>
+              )}
               {data.configured && !connected && (
                 <Button
                   type="button"

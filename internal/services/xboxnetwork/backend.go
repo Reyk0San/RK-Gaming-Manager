@@ -21,6 +21,7 @@ import (
 type gameCatalog interface {
 	Configured() bool
 	SearchGames(context.Context, string, int, []int) ([]igdb.GameMetadata, error)
+	GetGameByID(context.Context, int) (*igdb.GameMetadata, error)
 	ExternalGameURLs(context.Context, int) ([]string, error)
 }
 

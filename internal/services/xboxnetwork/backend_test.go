@@ -32,6 +32,9 @@ func (f *fixtureStoreReferences) Configured() bool { return true }
 func (f *fixtureStoreReferences) SearchGames(context.Context, string, int, []int) ([]igdb.GameMetadata, error) {
 	return nil, nil
 }
+func (f *fixtureStoreReferences) GetGameByID(_ context.Context, id int) (*igdb.GameMetadata, error) {
+	return &igdb.GameMetadata{IgdbID: id, Title: "Second", PlatformIDs: []int{49}, GameType: "main game"}, nil
+}
 func (f *fixtureStoreReferences) ExternalGameURLs(_ context.Context, id int) ([]string, error) {
 	f.calls++
 	if id != 10 {
@@ -241,7 +244,7 @@ func TestBackendLifecycle(t *testing.T) {
 	if err != nil || !first.Activity || !first.AchievementTitle || first.Seconds == nil || *first.Seconds != 3600 || first.Score == nil || *first.Score != 50 || *first.MaxScore != 70 || *first.Earned != 1 || *first.Possible != 2 {
 		t.Fatalf("snapshot: %+v %v", first, err)
 	}
-	if first.StoreURL == nil || first.StoreDiagnostic != "verified_fr" || !strings.Contains(string(first.Platforms), "xbox-one") {
+	if first.VerifiedStoreURL == nil || first.StoreDiagnostic != "verified_fr" || !strings.Contains(string(first.Platforms), "xbox-one") {
 		t.Fatal("verified Store link and normalized device", first)
 	}
 	items, err := b.Achievements(ctx, "owner", "99", 0, 10)
@@ -320,7 +323,7 @@ func TestBackendLifecycle(t *testing.T) {
 	}
 	second, err := b.Title(ctx, "owner", "100")
 	latest, runErr := b.Runs(ctx, "owner")
-	if err != nil || runErr != nil || second.StoreURL == nil || second.StoreDiagnostic != "verified_fr" || *second.IGDB != 10 || refs.calls != 1 || latest[0].CatalogRequests != 1 {
+	if err != nil || runErr != nil || second.VerifiedStoreURL == nil || second.StoreDiagnostic != "verified_fr" || *second.IGDB != 10 || refs.calls != 1 || latest[0].CatalogRequests != 1 {
 		t.Fatal("confirmed IGDB reference did not verify", second, err, runErr, refs.calls)
 	}
 	retained, err := b.Achievements(ctx, "owner", "99", 0, 10)
@@ -424,7 +427,7 @@ func TestBackendLifecycle(t *testing.T) {
 	}
 	// The same approved IGDB game can describe two Xbox Network titles.
 	// A PC record with no report must stay separate from the console snapshot.
-	execSQL(`INSERT INTO games(id,title) VALUES(317407,'Battlefield 6')`)
+	execSQL(`INSERT INTO games(id,title,igdb_platform_ids) VALUES(317407,'Battlefield 6','[6,169]')`)
 	execSQL(`INSERT INTO external_games(id,user_id,storefront,external_id,title,resolved_igdb_id) VALUES
  ('bf-pc','owner','microsoft-store','reference-1786930119','Battlefield 6',317407),
  ('bf-xbox','owner','microsoft-store','reference-1840884885','Battlefield 6',317407)`)
@@ -439,31 +442,216 @@ func TestBackendLifecycle(t *testing.T) {
 		console.Earned == nil || *console.Earned != 14 || console.Possible == nil || *console.Possible != 53 || pc.IGDB == nil || console.IGDB == nil || *pc.IGDB != *console.IGDB {
 		t.Fatal("Xbox Title IDs lost independent progress", pc, console, pcErr, consoleErr)
 	}
-	blocked.Store(true)
-	if err = b.Queue(ctx, "owner"); err != nil {
-		t.Fatal(err)
+	// Distinct product variants and known historical decisions use separate title IDs.
+	execSQL(`INSERT INTO games(id,title,igdb_platform_ids) VALUES
+		(125624,'Grounded','[6,49,169]'),(141503,'Forza Horizon 5','[6,49,169]'),(777,'Dead Cells','[6,49]')`)
+	execSQL(`INSERT INTO external_games(id,user_id,storefront,external_id,title,resolved_igdb_id)
+		VALUES ('grounded','owner','microsoft-store','ref-203','Grounded',125624),
+		('forza','owner','microsoft-store','ref-204','Forza Horizon 5',141503),
+		('dc-pc','owner','microsoft-store','ref-dc-pc','Dead Cells',777),
+		('dc-console','owner','microsoft-store','ref-dc-console','Dead Cells',777),
+		('fixture-gears','owner','microsoft-store','ref-gears','Gears of War Ultimate Edition for Windows 10',NULL),
+		('fixture-ori','owner','microsoft-store','ref-ori','Ori - Nintendo Switch',NULL),
+		('fixture-preview','owner','microsoft-store','ref-preview','Grounded 2 Game Preview',NULL),
+		('fixture-demo','owner','microsoft-store','ref-demo','Tony Hawk Foundry Demo',NULL),
+		('fixture-dolphin','owner','microsoft-store','ref-dolphin','Dolphin',NULL)`)
+	execSQL(`INSERT INTO xbox_titles(account_id,title_id,external_game_id,manual_igdb_id,match_level,category,platform_conflict,platforms)
+		SELECT c.account_id,v.id,e.id,e.resolved_igdb_id,CASE WHEN e.resolved_igdb_id IS NOT NULL THEN 'manual' ELSE 'none' END,v.category,v.conflict,v.platforms
+		FROM xbox_connections c CROSS JOIN (VALUES
+		('2105342780','grounded','game',false,ARRAY['xbox-one','pc-windows']),
+		('2030093255','forza','game',false,ARRAY['xbox-series']),
+		('401','dc-pc','game',false,ARRAY['pc-windows']),
+		('402','dc-console','game',false,ARRAY['xbox-one']),
+		('403','fixture-gears','game',true,ARRAY['pc-windows','xbox-one']),
+		('404','fixture-ori','unknown',true,ARRAY['xbox-one']),
+		('405','fixture-preview','game_preview',false,ARRAY['xbox-series']),
+		('406','fixture-demo','demo',false,ARRAY['xbox-series']),
+		('407','fixture-dolphin','unknown',false,ARRAY[]::text[])) v(id,external,category,conflict,platforms)
+		JOIN external_games e ON e.id=v.external WHERE c.user_id='owner'`)
+	for id, want := range map[string]int{"2105342780": 125624, "2030093255": 141503, "210179407": 116200} {
+		title, e := restarted.Title(ctx, "owner", id)
+		if e != nil || title.MatchLevel != "manual" || title.IGDB == nil || *title.IGDB != want {
+			t.Fatal(id, title, e)
+		}
 	}
-	done := make(chan error, 1)
-	go func() { done <- step(ctx) }()
-	select {
-	case <-barrier:
-	case <-time.After(5 * time.Second):
-		t.Fatal("sync did not start")
+	t.Run("discovery and explicit import", func(t *testing.T) {
+		all, e := b.Discovery(ctx, "owner", DiscoveryQuery{Limit: 2})
+		if e != nil || !all.Connection.Connected || all.Counts.Total < 4 || len(all.Titles) != 2 || all.Filtered != all.Counts.Total {
+			t.Fatal(all, e)
+		}
+		pc, e := b.Discovery(ctx, "owner", DiscoveryQuery{Limit: 1, Search: "bAtTlEfIeLd", Platform: "pc-windows", Match: "confirmed", Sort: "playtime"})
+		if e != nil || pc.Filtered != 1 || len(pc.Titles) != 1 || pc.Titles[0].ID != "1786930119" || pc.Titles[0].Seconds != nil || pc.Counts != all.Counts {
+			t.Fatal(pc, e)
+		}
+		secondPage, e := b.Discovery(ctx, "owner", DiscoveryQuery{Limit: 1, Offset: 1, Search: "Battlefield", Sort: "achievements"})
+		if e != nil || secondPage.Filtered != 2 || len(secondPage.Titles) != 1 || secondPage.Titles[0].ID != "1786930119" {
+			t.Fatal(secondPage, e)
+		}
+		other, e := b.Discovery(ctx, "other", DiscoveryQuery{Limit: 20})
+		if e != nil || other.Counts.Total != 0 {
+			t.Fatal(other, e)
+		}
+
+		for _, q := range []DiscoveryQuery{
+			{Search: "Gears", Conflict: "yes", Limit: 4}, {Search: "Ori", Conflict: "yes", Limit: 4},
+			{Search: "Grounded", Category: "game_preview", Limit: 4}, {Search: "Tony Hawk", Category: "demo", Limit: 4},
+			{Search: "Dolphin", Category: "unknown", Limit: 4}, {Search: "Dead Cells", Platform: "xbox-one", Limit: 4},
+			{Search: "Dead Cells", Platform: "pc-windows", Limit: 4},
+		} {
+			found, e := b.Discovery(ctx, "owner", q)
+			if e != nil || found.Filtered != 1 || len(found.Titles) != 1 || found.Counts != all.Counts {
+				t.Fatal(q, found, e)
+			}
+		}
+		sync := true
+		pick := ImportSelection{Epoch: all.Epoch, IGDB: 317407, Platform: "xbox-series", Ownership: "subscription", Sync: &sync}
+		if _, e := b.Import(ctx, "owner", "1786930119", pick); !errors.Is(e, ErrInvalidSelection) {
+			t.Fatal(e)
+		}
+		if _, e := b.Import(ctx, "other", "1840884885", pick); e == nil {
+			t.Fatal("cross-user import")
+		}
+		invalid := pick
+		invalid.Ownership = ""
+		if _, e := b.Import(ctx, "owner", "1840884885", invalid); !errors.Is(e, ErrInvalidSelection) {
+			t.Fatal(e)
+		}
+		var count int
+		if e := db.NewRaw("SELECT count(*) FROM user_games WHERE game_id=317407").Scan(ctx, &count); e != nil || count != 0 {
+			t.Fatal("failed import left an entry", count, e)
+		}
+
+		// Abort while linking after creation of the user game and platform.
+		execSQL(`ALTER TABLE user_game_platforms ADD CONSTRAINT fixture_fail_link CHECK (
+			platform <> 'xbox-series' OR external_game_id IS DISTINCT FROM 'bf-xbox')`)
+		if _, e := b.Import(ctx, "owner", "1840884885", pick); e == nil {
+			t.Fatal("link failure not propagated")
+		}
+		if e := db.NewRaw("SELECT count(*) FROM user_games WHERE game_id=317407").Scan(ctx, &count); e != nil || count != 0 {
+			t.Fatal("platform/link failure left an entry", count, e)
+		}
+		execSQL("ALTER TABLE user_game_platforms DROP CONSTRAINT fixture_fail_link")
+
+		type result struct {
+			data ImportResult
+			err  error
+		}
+		done := make(chan result, 2)
+		for range 2 {
+			go func() { value, e := b.Import(ctx, "owner", "1840884885", pick); done <- result{value, e} }()
+		}
+		a, both := <-done, <-done
+		if a.err != nil || both.err != nil || a.data.PlatformID != both.data.PlatformID ||
+			!((a.data.Outcome == "imported" && both.data.Outcome == "ignored") || (both.data.Outcome == "imported" && a.data.Outcome == "ignored")) {
+			t.Fatal(a.data, a.err, both.data, both.err)
+		}
+		pick.Platform, pick.Ownership = "xbox-one", ""
+		pick.IGDB = 9
+		execSQL("UPDATE user_games SET personal_notes='manual',personal_rating=8,play_status='completed' WHERE id='ug'")
+		execSQL("UPDATE user_game_platforms SET ownership_status='owned' WHERE id='p'")
+		linked, e := b.Import(ctx, "owner", "99", pick)
+		if e != nil || linked.PlatformID != "p" {
+			t.Fatal(linked, e)
+		}
+		var preserved bool
+		if e = db.NewRaw(`SELECT g.personal_notes='manual' AND g.personal_rating=8 AND g.play_status='completed' AND p.ownership_status='owned' AND p.hours_played=0
+			FROM user_games g JOIN user_game_platforms p ON p.user_game_id=g.id WHERE p.id='p'`).Scan(ctx, &preserved); e != nil || !preserved {
+			t.Fatal("manual values changed", e)
+		}
+
+		b.catalog = &fixtureStoreReferences{}
+		execSQL("UPDATE external_games SET resolved_igdb_id=NULL WHERE id=(SELECT external_game_id FROM xbox_titles WHERE title_id='100' AND account_id=(SELECT account_id FROM xbox_connections WHERE user_id='owner'))")
+		if e = b.ApproveSelection(ctx, "owner", "100", all.Epoch, 10, true); e != nil {
+			t.Fatal(e)
+		}
+		if e = b.ApproveSelection(ctx, "owner", "100", all.Epoch, 11, true); !errors.Is(e, ErrSelectionChanged) {
+			t.Fatal(e)
+		}
+		view, e := b.Title(ctx, "owner", "100")
+		if e != nil || view.IGDB == nil || *view.IGDB != 10 || view.MatchLevel != "manual" {
+			t.Fatal(view, e)
+		}
+	})
+	for _, scenario := range []struct {
+		name                   string
+		switchXUID, disconnect bool
+	}{{"same XUID", false, false}, {"different XUID", true, false}, {"disconnect then reconnect", false, true}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			blocked.Store(true)
+			release = make(chan struct{})
+			execSQL("UPDATE xbox_connections SET generation=23 WHERE user_id='owner'")
+			var old activeConnection
+			if e := db.NewRaw("SELECT account_id,epoch,generation FROM xbox_connections WHERE user_id='owner'").Scan(ctx, &old); e != nil {
+				t.Fatal(e)
+			}
+			if e := b.Queue(ctx, "owner"); e != nil {
+				t.Fatal(e)
+			}
+			done := make(chan error, 1)
+			go func() { done <- step(ctx) }()
+			select {
+			case <-barrier:
+			case <-time.After(5 * time.Second):
+				t.Fatal("sync did not start")
+			}
+			defer func() {
+				if blocked.Swap(false) {
+					close(release)
+					<-done
+				}
+			}()
+			if scenario.disconnect {
+				if e := b.Disconnect(ctx, "owner"); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if scenario.switchXUID {
+				switchUser.Store(true)
+			}
+			start()
+			execSQL("UPDATE xbox_authorizations SET poll_at=now()")
+			if e := b.PollAuthorization(ctx); e != nil {
+				t.Fatal(e)
+			}
+			// Compare credentials, retained snapshots and live Xbox projections on
+			// both sides of releasing the stale Xbox TitleHub response.
+			capture := func() string {
+				var snapshot string
+				e := db.NewRaw(`SELECT jsonb_build_array(
+					(SELECT to_jsonb(c) FROM xbox_connections c WHERE user_id='owner'),
+					(SELECT jsonb_agg(to_jsonb(t) ORDER BY t.account_id,t.title_id) FROM xbox_titles t),
+					(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.user_game_platform_id) FROM progress_observations o))::text`).Scan(ctx, &snapshot)
+				if e != nil {
+					t.Fatal(e)
+				}
+				return snapshot
+			}
+			var live activeConnection
+			if e := db.NewRaw("SELECT account_id,epoch,generation FROM xbox_connections WHERE user_id='owner'").Scan(ctx, &live); e != nil {
+				t.Fatal(e)
+			}
+			if live.Epoch == old.Epoch || live.Generation != 1 || live.Generation >= old.Generation || (live.AccountID != old.AccountID) != scenario.switchXUID {
+				t.Fatal("invalid reauthorization boundary")
+			}
+			sync := true
+			stale := ImportSelection{Epoch: old.Epoch, IGDB: 9, Platform: "xbox-one", Sync: &sync}
+			if _, e := b.Import(ctx, "owner", "99", stale); !errors.Is(e, ErrSelectionChanged) {
+				t.Fatal("stale discovery import reached the new connection", e)
+			}
+			if e := b.ApproveSelection(ctx, "owner", "99", old.Epoch, 9, false); !errors.Is(e, ErrSelectionChanged) {
+				t.Fatal("stale discovery approval reached the new connection", e)
+			}
+			before := capture()
+			blocked.Store(false)
+			close(release)
+			if e := <-done; e != nil {
+				t.Fatal(e)
+			}
+			if capture() != before {
+				t.Fatal("late worker changed credentials, snapshots or projections")
+			}
+		})
 	}
-	if err = b.Disconnect(ctx, "owner"); err != nil {
-		t.Fatal(err)
-	}
-	close(release)
-	if err = <-done; err != nil {
-		t.Fatal(err)
-	}
-	if _, err = b.Title(ctx, "owner", "99"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal("late account write")
-	}
-	switchUser.Store(true)
-	blocked.Store(false)
-	start()
-	execSQL(`UPDATE xbox_authorizations SET poll_at=now()`)
 	tick()
 	first, err = b.Title(ctx, "owner", "99")
 	if err != nil || first.Seconds != nil || first.IGDB != nil {

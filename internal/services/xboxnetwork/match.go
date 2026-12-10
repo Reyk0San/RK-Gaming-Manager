@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/drzero42/nexorious/internal/services/igdb"
 	"github.com/uptrace/bun"
 )
 
@@ -56,16 +58,18 @@ func releaseYear(date string) string {
 }
 
 type candidate struct {
-	PlatformCoverage   int    `json:"platform_coverage"`
-	TitleEvidence      string `json:"title_evidence"`
-	ReleaseYearMatches bool   `json:"release_year_matches"`
-	VerifiedProduct    bool   `json:"verified_product"`
-	GameType           string `json:"game_type,omitempty"`
-	Year               string `json:"release_year,omitempty"`
-	ID                 int    `json:"id"`
-	Name               string `json:"name"`
-	Platforms          []int  `json:"platform_ids"`
-	Alias              string `json:"matched_alias,omitempty"`
+	Cover              *string  `json:"cover_art_url,omitempty"`
+	PlatformNames      []string `json:"platform_names,omitempty"`
+	PlatformCoverage   int      `json:"platform_coverage"`
+	TitleEvidence      string   `json:"title_evidence"`
+	ReleaseYearMatches bool     `json:"release_year_matches"`
+	VerifiedProduct    bool     `json:"verified_product"`
+	GameType           string   `json:"game_type,omitempty"`
+	Year               string   `json:"release_year,omitempty"`
+	ID                 int      `json:"id"`
+	Name               string   `json:"name"`
+	Platforms          []int    `json:"platform_ids"`
+	Alias              string   `json:"matched_alias,omitempty"`
 }
 
 func normalizedName(name string) string {
@@ -85,7 +89,7 @@ func compatibleProductType(category, gameType string) bool {
 
 func rankMatches(name, category, year string, platforms []string, hits []candidate, confirmed int) (string, []candidate) {
 	result := []candidate{}
-	ids := map[string]int{"xbox-one": 49, "xbox-series": 169, "pc-windows": 6}
+	ids := discoveryPlatformIDs
 	if category != "game" && category != "demo" && category != "game_preview" && category != "unknown" {
 		return "none", result
 	}
@@ -173,18 +177,19 @@ func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w wo
 	if len(platforms) > 0 && title.Category != "application" {
 		var rows []struct {
 			ID        int
+			Cover     *string
 			Title     string
 			Platforms string
 			Year      string
 		}
-		err = tx.NewRaw(`SELECT id,title,coalesce(to_char(release_date,'YYYY'),'') AS "year",coalesce(igdb_platform_ids,'[]') platforms FROM games WHERE trim(regexp_replace(lower(title),'[^[:alnum:]]+',' ','g'))=? ORDER BY id`, normalizedName(title.Name)).Scan(ctx, &rows)
+		err = tx.NewRaw(`SELECT id,title,cover_art_url AS cover,coalesce(to_char(release_date,'YYYY'),'') AS "year",coalesce(igdb_platform_ids,'[]') platforms FROM games WHERE trim(regexp_replace(lower(title),'[^[:alnum:]]+',' ','g'))=? ORDER BY id`, normalizedName(title.Name)).Scan(ctx, &rows)
 		if err != nil {
 			return 0, "", 0, err
 		}
 		for _, row := range rows {
 			var ps []int
 			if json.Unmarshal([]byte(row.Platforms), &ps) == nil {
-				hits = append(hits, candidate{ID: row.ID, Name: row.Title, Year: row.Year, Platforms: ps})
+				hits = append(hits, candidate{ID: row.ID, Name: row.Title, Cover: row.Cover, Year: row.Year, Platforms: ps})
 			}
 		}
 		if b.catalog != nil && b.catalog.Configured() {
@@ -206,9 +211,9 @@ func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w wo
 				if normalizedName(name) != normalizedName(title.Name) && slices.ContainsFunc(r.AlternativeNames, func(alias string) bool { return normalizedName(alias) == normalizedName(title.Name) }) {
 					// Retain the canonical IGDB name in the review list. An alias alone
 					// cannot confirm a product identity.
-					hits = append(hits, candidate{ID: r.IgdbID, Name: r.Title, GameType: r.GameType, Year: year, Platforms: r.PlatformIDs, Alias: title.Name})
+					hits = append(hits, candidate{ID: r.IgdbID, Name: r.Title, Cover: r.CoverArtURL, PlatformNames: r.PlatformNames, GameType: r.GameType, Year: year, Platforms: r.PlatformIDs, Alias: title.Name})
 				} else {
-					hits = append(hits, candidate{ID: r.IgdbID, Name: r.Title, GameType: r.GameType, Year: year, Platforms: r.PlatformIDs})
+					hits = append(hits, candidate{ID: r.IgdbID, Name: r.Title, Cover: r.CoverArtURL, PlatformNames: r.PlatformNames, GameType: r.GameType, Year: year, Platforms: r.PlatformIDs})
 				}
 			}
 		}
@@ -249,7 +254,7 @@ func assignCandidate(ctx context.Context, tx bun.Tx, account, title string, id i
 		return err
 	}
 	platforms, _ := json.Marshal(item.Platforms)
-	if _, err = tx.NewRaw("INSERT INTO games(id,title,igdb_platform_ids) VALUES(?,?,?) ON CONFLICT DO NOTHING", item.ID, item.Name, string(platforms)).Exec(ctx); err != nil {
+	if _, err = tx.NewRaw("INSERT INTO games(id,title,igdb_platform_ids,cover_art_url) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", item.ID, item.Name, string(platforms), item.Cover).Exec(ctx); err != nil {
 		return err
 	}
 	result, err := tx.NewRaw(`UPDATE external_games e SET resolved_igdb_id=? FROM xbox_titles t WHERE t.external_game_id=e.id AND t.account_id=? AND t.title_id=? AND (e.resolved_igdb_id IS NULL OR e.resolved_igdb_id=?)`, id, account, title, id).Exec(ctx)
@@ -275,5 +280,86 @@ func (b *Backend) Approve(ctx context.Context, user, title string, id int) error
 			return err
 		}
 		return assignCandidate(ctx, tx, account, title, id, true)
+	})
+}
+
+// ApproveSelection binds new discovery actions to the connection shown to the user.
+func (b *Backend) ApproveSelection(ctx context.Context, user, title, epoch string, id int, manual bool) error {
+	if epoch == "" || id <= 0 {
+		return ErrInvalidSelection
+	}
+	var metadata *igdb.GameMetadata
+	if manual {
+		var exists bool
+		err := b.db.NewRaw(`SELECT EXISTS(SELECT 1 FROM xbox_connections c JOIN xbox_titles t ON t.account_id=c.account_id
+			WHERE c.user_id=? AND c.epoch::text=? AND c.refresh_cipher IS NOT NULL AND t.title_id=?)`, user, epoch, title).Scan(ctx, &exists)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return sql.ErrNoRows
+		}
+		if b.catalog == nil || !b.catalog.Configured() {
+			return errors.New("IGDB unavailable")
+		}
+		metadata, err = b.catalog.GetGameByID(ctx, id)
+		if errors.Is(err, igdb.ErrGameNotFound) {
+			return ErrInvalidSelection
+		}
+		if err != nil {
+			return err
+		}
+		if metadata == nil || metadata.IgdbID != id || metadata.Title == "" {
+			return ErrInvalidSelection
+		}
+	}
+	return b.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		c, err := lockSelection(ctx, tx, user, epoch)
+		if err != nil {
+			return err
+		}
+		if metadata == nil {
+			err = assignCandidate(ctx, tx, c.AccountID, title, id, true)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrSelectionChanged
+			}
+			return err
+		}
+		var row struct {
+			Category          string
+			Platforms         json.RawMessage
+			PlatformConflict  bool
+			Durable, Resolved *int
+			External          string
+		}
+		err = tx.NewRaw(`SELECT t.category,to_json(t.platforms) platforms,t.platform_conflict,
+			t.manual_igdb_id durable,e.resolved_igdb_id resolved,e.id external FROM xbox_titles t JOIN external_games e ON e.id=t.external_game_id
+			WHERE t.account_id=? AND t.title_id=? AND e.user_id=? FOR UPDATE OF t`, c.AccountID, title, user).Scan(ctx, &row)
+		if err != nil {
+			return err
+		}
+		if row.Durable != nil && *row.Durable != id || row.Resolved != nil && *row.Resolved != id {
+			return ErrSelectionChanged
+		}
+		var platforms []string
+		if err = json.Unmarshal(row.Platforms, &platforms); err != nil {
+			return err
+		}
+		if row.PlatformConflict || row.Category == "application" || !compatibleProductType(row.Category, metadata.GameType) ||
+			!slices.ContainsFunc(platforms, func(p string) bool {
+				return discoveryPlatformIDs[p] > 0 && slices.Contains(metadata.PlatformIDs, discoveryPlatformIDs[p])
+			}) {
+			return ErrInvalidSelection
+		}
+		ids, _ := json.Marshal(metadata.PlatformIDs)
+		if _, err = tx.NewRaw(`INSERT INTO games(id,title,igdb_platform_ids,cover_art_url,release_date) VALUES(?,?,?,?,?)
+			ON CONFLICT DO NOTHING`, id, metadata.Title, string(ids), metadata.CoverArtURL, metadata.ReleaseDate).Exec(ctx); err != nil {
+			return err
+		}
+		if _, err = tx.NewRaw("UPDATE external_games SET resolved_igdb_id=? WHERE id=? AND user_id=?", id, row.External, user).Exec(ctx); err != nil {
+			return err
+		}
+		_, err = tx.NewRaw("UPDATE xbox_titles SET match_level='manual',manual_igdb_id=? WHERE account_id=? AND title_id=?", id, c.AccountID, title).Exec(ctx)
+		return err
 	})
 }
