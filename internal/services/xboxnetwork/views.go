@@ -100,6 +100,8 @@ type TitleView struct {
 	Score              *int            `json:"earned_gamerscore"`
 	MaxScore           *int            `json:"possible_gamerscore"`
 	Percent            *float64        `json:"percent"`
+
+	MetadataNeedsEnrichment bool `json:"metadata_needs_enrichment"`
 }
 
 const titleSelect = `SELECT t.title_id AS id,e.id AS external,e.title AS name,coalesce(t.manual_igdb_id,e.resolved_igdb_id) AS igdb,t.activity,t.achievement_title,'unknown' AS ownership,CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN 'https://www.xbox.com/fr-FR/games/store/-/' || upper(e.store_link) END store_url,
@@ -112,7 +114,13 @@ CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN coalesce(t.store_diagnostic,'e
  linked.collection_platform,linked.projected_at,linked.manual_updated_at,t.category,to_json(t.raw_devices) AS raw_devices,CASE WHEN t.manual_igdb_id IS NOT NULL OR (e.resolved_igdb_id IS NOT NULL AND t.match_level<>'certain') THEN 'manual' ELSE t.match_level END match_level,
  CASE WHEN t.manual_igdb_id IS NOT NULL AND e.resolved_igdb_id IS NULL THEN 'manual_metadata_missing'
  WHEN t.manual_igdb_id IS NOT NULL AND t.manual_igdb_id<>e.resolved_igdb_id THEN 'manual_reference_conflict'
- WHEN t.match_level='manual' AND t.manual_igdb_id IS NULL AND e.resolved_igdb_id IS NULL THEN 'manual_history_missing' END match_diagnostic,t.candidates,linked.sync_enabled,to_json(t.platforms) AS platforms,linked.manual_hours,linked.effective_hours,t.last_attempt_at,t.playtime_at,t.achievements_at,t.seconds,CASE WHEN t.minutes_status='observed_zero' THEN 'observed' WHEN left(t.minutes_status,8)='invalid_' THEN 'invalid' ELSE t.minutes_status END minutes_status,coalesce(t.minutes_status,CASE WHEN t.scid IS NULL OR t.scid_conflict THEN 'unavailable' END) minutes_diagnostic,t.achievement_status,t.earned,t.possible,t.score,t.max_score,100.0*t.earned/nullif(t.possible,0) AS percent,
+ WHEN t.match_level='manual' AND t.manual_igdb_id IS NULL AND e.resolved_igdb_id IS NULL THEN 'manual_history_missing' END match_diagnostic,
+  (SELECT COALESCE(jsonb_agg(CASE WHEN NULLIF(g.cover_art_url,'') IS NOT NULL AND
+       (g.cover_art_url LIKE '/static/cover_art/%' OR NULLIF(candidate.item->>'cover_art_url','') IS NULL)
+     THEN candidate.item || jsonb_build_object('cover_art_url',g.cover_art_url) ELSE candidate.item END ORDER BY candidate.ord),'[]')
+   FROM jsonb_array_elements(t.candidates) WITH ORDINALITY AS candidate(item,ord)
+   LEFT JOIN games g ON g.id=CASE WHEN (candidate.item->>'id') ~ '^[0-9]{1,10}$' THEN (candidate.item->>'id')::bigint END) AS candidates,
+  linked.sync_enabled,to_json(t.platforms) AS platforms,linked.manual_hours,linked.effective_hours,t.last_attempt_at,t.playtime_at,t.achievements_at,t.seconds,CASE WHEN t.minutes_status='observed_zero' THEN 'observed' WHEN left(t.minutes_status,8)='invalid_' THEN 'invalid' ELSE t.minutes_status END minutes_status,coalesce(t.minutes_status,CASE WHEN t.scid IS NULL OR t.scid_conflict THEN 'unavailable' END) minutes_diagnostic,t.achievement_status,t.earned,t.possible,t.score,t.max_score,100.0*t.earned/nullif(t.possible,0) AS percent,
   CASE WHEN t.store_diagnostic='verified_fr' AND t.store_checked_at IS NOT NULL AND NOT t.platform_conflict
    AND e.store_link ~ '^[A-Za-z0-9]{12}$' AND coalesce(e.source_metadata->>'product_conflict','')<>'true'
    AND ((t.store_checked_product=e.store_link AND e.source_metadata->>'product_id'=e.store_link)
@@ -120,6 +128,8 @@ CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN coalesce(t.store_diagnostic,'e
      'igdb:'||e.resolved_igdb_id||':'||t.category||':'||t.platforms::text||':'||e.title||':'||coalesce(e.source_metadata->>'release_year','')))
    THEN 'https://www.xbox.com/fr-FR/games/store/-/' || upper(e.store_link) END verified_store_url,
   catalog.cover_art_url AS cover,catalog.title AS matched_name,
+  catalog.id IS NOT NULL AND (NULLIF(btrim(catalog.igdb_slug),'') IS NULL OR NULLIF(btrim(catalog.description),'') IS NULL
+    OR COALESCE(catalog.cover_art_url,'') NOT LIKE '/static/cover_art/%') AS metadata_needs_enrichment,
   EXISTS(SELECT 1 FROM user_game_platforms p JOIN user_games g ON g.id=p.user_game_id
    WHERE g.user_id=c.user_id AND p.external_game_id=e.id AND p.storefront='microsoft-store') AS collection_linked,
   library.id IS NOT NULL AS in_collection,
@@ -202,6 +212,21 @@ func (b *Backend) Title(ctx context.Context, user, id string) (TitleView, error)
 	}
 	return v, err
 }
+
+// MetadataTarget authorizes a catalog refresh against the current Xbox account
+// and its confirmed title. A refresh never mutates the Xbox account or mapping.
+func (b *Backend) MetadataTarget(ctx context.Context, user, title, epoch string) (int, bool, error) {
+	var v TitleView
+	err := b.db.NewRaw(titleSelect+" AND t.title_id=? AND c.refresh_cipher IS NOT NULL AND (?='' OR c.epoch::text=?)", user, title, epoch, epoch).Scan(ctx, &v)
+	if err != nil {
+		return 0, false, err
+	}
+	if v.IGDB == nil || v.MatchDiagnostic != nil || (v.MatchLevel != "manual" && v.MatchLevel != "certain") {
+		return 0, false, ErrInvalidSelection
+	}
+	return *v.IGDB, v.MetadataNeedsEnrichment, nil
+}
+
 func (b *Backend) Achievements(ctx context.Context, user, id string, offset, limit int) (json.RawMessage, error) {
 	var value string
 	err := b.db.NewRaw(`SELECT jsonb_build_object('coverage',t.achievement_status,'snapshot_available',t.achievements IS NOT NULL,'metadata_diagnostics',jsonb_build_object(

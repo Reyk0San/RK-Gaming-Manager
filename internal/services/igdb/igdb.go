@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -277,7 +278,7 @@ func (c *Client) GetGameByID(ctx context.Context, igdbID int) (*GameMetadata, er
 		return nil, ErrIGDBNotConfigured
 	}
 
-	query := fmt.Sprintf(`fields name,slug,summary,first_release_date,cover.image_id,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,platforms.id,platforms.name,total_rating,total_rating_count,game_modes.name,themes.name,player_perspectives.name; where id = %d;`, igdbID)
+	query := fmt.Sprintf(`fields name,slug,summary,first_release_date,cover.image_id,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,platforms.id,platforms.name,total_rating,total_rating_count,game_modes.name,themes.name,player_perspectives.name,game_type.type; where id = %d;`, igdbID)
 	results, err := c.searchIGDB(ctx, query)
 	if err != nil {
 		return nil, err
@@ -292,21 +293,10 @@ func (c *Client) GetGameByID(ctx context.Context, igdbID int) (*GameMetadata, er
 
 // FetchFullMetadata fetches complete game data including time-to-beat.
 func (c *Client) FetchFullMetadata(ctx context.Context, igdbID int) (*GameMetadata, error) {
-	if !c.configured {
-		return nil, ErrIGDBNotConfigured
-	}
-
-	// Fetch game data (same fields as GetGameByID)
-	query := fmt.Sprintf(`fields name,slug,summary,first_release_date,cover.image_id,genres.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,platforms.id,platforms.name,total_rating,total_rating_count,game_modes.name,themes.name,player_perspectives.name; where id = %d;`, igdbID)
-	results, err := c.searchIGDB(ctx, query)
+	md, err := c.GetGameByID(ctx, igdbID)
 	if err != nil {
 		return nil, err
 	}
-	if len(results) == 0 {
-		return nil, ErrGameNotFound
-	}
-
-	md := convertToGameMetadata(results[0])
 
 	// Fetch time-to-beat from separate endpoint
 	ttb, err := c.fetchTimeToBeat(ctx, igdbID)
@@ -317,7 +307,7 @@ func (c *Client) FetchFullMetadata(ctx context.Context, igdbID int) (*GameMetada
 	}
 	// Non-fatal if time-to-beat fails — game still imports without it
 
-	return &md, nil
+	return md, nil
 }
 
 // DownloadCoverArt downloads cover art from IGDB CDN to local storage.
@@ -600,10 +590,15 @@ func convertToGameMetadata(g igdbGameResponse) GameMetadata {
 		}
 	}
 
-	// Platform names
+	// Ignore incomplete provider platform records so they cannot erase
+	// useful metadata in the catalog or become Xbox compatibility evidence.
 	for _, p := range g.Platforms {
-		md.PlatformIDs = append(md.PlatformIDs, p.ID)
-		md.PlatformNames = append(md.PlatformNames, p.Name)
+		if p.ID > 0 && p.ID <= math.MaxInt32 {
+			md.PlatformIDs = append(md.PlatformIDs, p.ID)
+		}
+		if name := strings.TrimSpace(p.Name); name != "" {
+			md.PlatformNames = append(md.PlatformNames, name)
+		}
 	}
 
 	// Game modes, themes, perspectives as comma-separated strings
@@ -624,9 +619,11 @@ func convertToGameMetadata(g igdbGameResponse) GameMetadata {
 }
 
 func namedItemNames(items []igdbNamedItem) string {
-	names := make([]string, len(items))
-	for i, item := range items {
-		names[i] = item.Name
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		if name := strings.TrimSpace(item.Name); name != "" {
+			names = append(names, name)
+		}
 	}
 	return strings.Join(names, ", ")
 }

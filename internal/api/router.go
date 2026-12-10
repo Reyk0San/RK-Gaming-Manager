@@ -35,6 +35,7 @@ import (
 	steamsvc "github.com/drzero42/nexorious/internal/services/steam"
 	"github.com/drzero42/nexorious/internal/services/updatecheck"
 	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
+	"github.com/drzero42/nexorious/internal/worker/tasks"
 	"github.com/drzero42/nexorious/ui"
 )
 
@@ -502,7 +503,14 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		synch.RegisterRoutes(syncGroup)
 		xbox := xboxnetwork.NewBackend(db, encrypter, cfg)
 		xbox.SetCatalog(igdbClient)
-		registerXbox(syncGroup.Group("/xbox"), xbox)
+		var enqueueXboxMetadata func(context.Context, int32) error
+		if riverClient != nil && igdbClient != nil && igdbClient.Configured() {
+			enqueueXboxMetadata = func(ctx context.Context, id int32) error {
+				_, err := riverClient.Insert(ctx, tasks.MetadataFetchArgs{GameID: id}, &river.InsertOpts{Queue: tasks.QueueMetadataRefresh})
+				return err
+			}
+		}
+		registerXbox(syncGroup.Group("/xbox"), xbox, enqueueXboxMetadata)
 	}
 
 	// Static cover art files from disk

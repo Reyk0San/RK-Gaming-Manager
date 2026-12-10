@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,7 +15,23 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
+func registerXbox(g *echo.Group, b *xboxnetwork.Backend, enqueueMetadata func(context.Context, int32) error) {
+	schedule := func(ctx context.Context, id int) error {
+		if enqueueMetadata == nil {
+			return echo.NewHTTPError(503, "IGDB metadata refresh unavailable")
+		}
+		if id <= 0 || id > math.MaxInt32 {
+			return xboxnetwork.ErrInvalidSelection
+		}
+		return enqueueMetadata(ctx, int32(id))
+	}
+	scheduleAfterCommit := func(ctx context.Context, id int) {
+		if enqueueMetadata != nil {
+			if err := schedule(ctx, id); err != nil {
+				slog.WarnContext(ctx, "queue Xbox catalog enrichment failed", "game_id", id, "err", err)
+			}
+		}
+	}
 	type action func(*echo.Context, string) (any, error)
 	handle := func(status int, fn action) echo.HandlerFunc {
 		return func(c *echo.Context) error {
@@ -87,7 +106,29 @@ func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
 		if err := c.Bind(&in); err != nil {
 			return nil, echo.NewHTTPError(400, "invalid Xbox import selection")
 		}
-		return b.Import(c.Request().Context(), u, c.Param("title"), in)
+		ctx := c.Request().Context()
+		result, err := b.Import(ctx, u, c.Param("title"), in)
+		if err == nil && result.MetadataNeedsEnrichment {
+			scheduleAfterCommit(ctx, in.IGDB)
+		}
+		return result, err
+	}))
+	g.POST("/titles/:title/metadata", handle(http.StatusAccepted, func(c *echo.Context, u string) (any, error) {
+		var in struct {
+			Epoch string `json:"epoch"`
+		}
+		if err := c.Bind(&in); err != nil || in.Epoch == "" {
+			return nil, echo.NewHTTPError(400, "an Xbox connection epoch is required")
+		}
+		ctx := c.Request().Context()
+		id, _, err := b.MetadataTarget(ctx, u, c.Param("title"), in.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		if err = schedule(ctx, id); err != nil {
+			return nil, err
+		}
+		return map[string]string{"status": "accepted"}, nil
 	}))
 	g.GET("/titles", handle(200, func(c *echo.Context, u string) (any, error) {
 		o, l, e := achievementPagination(c)
@@ -127,10 +168,20 @@ func registerXbox(g *echo.Group, b *xboxnetwork.Backend) {
 		if err := c.Bind(&in); err != nil || in.ID <= 0 {
 			return nil, echo.NewHTTPError(400, "invalid IGDB candidate")
 		}
+		ctx, title := c.Request().Context(), c.Param("title")
+		var err error
 		if in.Epoch != "" || in.Manual {
-			return nil, b.ApproveSelection(c.Request().Context(), u, c.Param("title"), in.Epoch, in.ID, in.Manual)
+			err = b.ApproveSelection(ctx, u, title, in.Epoch, in.ID, in.Manual)
+		} else {
+			err = b.Approve(ctx, u, title, in.ID)
 		}
-		return nil, b.Approve(c.Request().Context(), u, c.Param("title"), in.ID)
+		if err == nil && enqueueMetadata != nil {
+			id, needed, lookupErr := b.MetadataTarget(ctx, u, title, in.Epoch)
+			if lookupErr == nil && needed && id == in.ID {
+				scheduleAfterCommit(ctx, id)
+			}
+		}
+		return nil, err
 	}))
 	g.PUT("/titles/:title/platforms/:platform", handle(204, func(c *echo.Context, u string) (any, error) {
 		var in struct {

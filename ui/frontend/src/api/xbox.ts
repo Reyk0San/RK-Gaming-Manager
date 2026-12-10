@@ -103,6 +103,7 @@ export interface XboxTitle {
   existing_platforms: string[];
   import_platforms: string[];
   import_diagnostic?: string;
+  metadata_needs_enrichment?: boolean;
   collection_platform: string | null;
   collection_linked: boolean;
   in_collection: boolean;
@@ -145,6 +146,15 @@ export const xboxDiscoveryApi = {
       `${titlePath(title)}/match`,
       { epoch, igdb_id: id, manual },
       { cache: 'no-store', redirect: 'error' },
+    ),
+  refreshMetadata: (title: string, epoch: string) =>
+    api.post<{ status: 'accepted' }>(
+      `${titlePath(title)}/metadata`,
+      { epoch },
+      {
+        cache: 'no-store',
+        redirect: 'error',
+      },
     ),
   importTitle: (title: string, input: XboxImport) =>
     api.post<{ outcome: 'imported' | 'linked' | 'ignored'; platform_id: string }>(

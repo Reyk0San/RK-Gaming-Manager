@@ -7,7 +7,12 @@ import type { XboxFilters } from '@/routes/_authenticated/sync/xbox';
 import { XboxDiscoveryPage } from '.';
 
 vi.mock('@/api/xbox', () => ({
-  xboxDiscoveryApi: { titles: vi.fn(), confirm: vi.fn(), importTitle: vi.fn() },
+  xboxDiscoveryApi: {
+    titles: vi.fn(),
+    confirm: vi.fn(),
+    importTitle: vi.fn(),
+    refreshMetadata: vi.fn(),
+  },
 }));
 
 vi.mock('@/hooks/use-games', async (importOriginal) => ({
@@ -320,4 +325,28 @@ it('shows a service error and can retry to an empty collection', async () => {
   );
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(await screen.findByText('No Xbox titles have been detected yet.')).toBeVisible();
+});
+
+it('requests a metadata repair for a confirmed title without importing again', async () => {
+  api.titles.mockResolvedValue(
+    data([
+      {
+        ...defaults,
+        name: 'Grounded',
+        title_id: '2105342780',
+        metadata_needs_enrichment: true,
+        collection_linked: true,
+      },
+      { ...defaults, title_id: '200', name: 'Complete title', metadata_needs_enrichment: false },
+    ]),
+  );
+  api.refreshMetadata.mockResolvedValue({ status: 'accepted' });
+  render(<Page />);
+
+  const refresh = await screen.findByRole('button', { name: 'Refresh game metadata' });
+  fireEvent.click(refresh);
+  expect(await screen.findByText(/Metadata refresh accepted for Grounded/)).toBeVisible();
+  expect(api.refreshMetadata).toHaveBeenCalledWith('2105342780', 'fixture-epoch');
+  expect(api.importTitle).not.toHaveBeenCalled();
+  expect(refresh).toBeDisabled();
 });

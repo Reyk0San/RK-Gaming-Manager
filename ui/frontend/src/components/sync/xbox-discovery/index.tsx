@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Gamepad2, Search } from 'lucide-react';
 import { xboxDiscoveryApi, type XboxDiscovery, type XboxTitle } from '@/api/xbox';
 import { Badge } from '@/components/ui/badge';
@@ -161,6 +161,17 @@ function DiscoveryResults({
     eligible.length > 0 && eligible.every((title) => selectedIds.has(title.title_id));
   const epoch = data.epoch!;
 
+  const metadataRefresh = useMutation({
+    mutationFn: (title: XboxTitle) => xboxDiscoveryApi.refreshMetadata(title.title_id, epoch),
+    onSuccess: (_, title) => {
+      refresh();
+      setNotice(
+        `Metadata refresh accepted for ${title.name}. Check back after the background job runs.`,
+      );
+    },
+    onError: (error) => setNotice(error.message),
+  });
+
   function refresh() {
     void client.invalidateQueries({ queryKey: [...xboxAccountKey(userId), 'discovery'] });
     void client.invalidateQueries({ queryKey: gameKeys.all });
@@ -267,6 +278,12 @@ function DiscoveryResults({
             <li key={title.title_id} className="min-w-0">
               <TitleCard
                 title={title}
+                refreshDisabled={
+                  metadataRefresh.isPending ||
+                  (metadataRefresh.isSuccess &&
+                    metadataRefresh.variables?.title_id === title.title_id)
+                }
+                onRefreshMetadata={() => metadataRefresh.mutate(title)}
                 selected={selectedIds.has(title.title_id)}
                 onToggle={(value) => toggle([title], value)}
                 onReview={(element) => {
@@ -446,12 +463,16 @@ function DiscoveryFilters({
 
 function TitleCard({
   title,
+  refreshDisabled,
+  onRefreshMetadata,
   selected,
   onToggle,
   onReview,
   onImport,
 }: {
   title: XboxTitle;
+  refreshDisabled: boolean;
+  onRefreshMetadata: () => void;
   selected: boolean;
   onToggle: (checked: boolean) => void;
   onReview: (element: HTMLElement) => void;
@@ -531,6 +552,11 @@ function TitleCard({
         {!matched && title.category !== 'application' && (
           <Button size="sm" variant="outline" onClick={(event) => onReview(event.currentTarget)}>
             {title.match_candidates?.length ? 'Review' : 'Match'}
+          </Button>
+        )}
+        {matched && title.metadata_needs_enrichment && (
+          <Button size="sm" variant="ghost" disabled={refreshDisabled} onClick={onRefreshMetadata}>
+            Refresh game metadata
           </Button>
         )}
         {canImport(title) && (

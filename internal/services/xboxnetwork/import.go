@@ -21,8 +21,9 @@ type ImportSelection struct {
 }
 
 type ImportResult struct {
-	Outcome    string `json:"outcome"`
-	PlatformID string `json:"platform_id"`
+	MetadataNeedsEnrichment bool   `json:"-"`
+	Outcome                 string `json:"outcome"`
+	PlatformID              string `json:"platform_id"`
 }
 
 func lockSelection(ctx context.Context, tx bun.Tx, user, epoch string) (activeConnection, error) {
@@ -73,6 +74,7 @@ func (b *Backend) Import(ctx context.Context, user, title string, in ImportSelec
 			return ErrSelectionChanged
 		}
 		out.PlatformID = id
+		out.MetadataNeedsEnrichment = row.MetadataNeedsEnrichment
 		if row.CollectionLinked && row.SyncEnabled != nil && *row.SyncEnabled == *in.Sync {
 			out.Outcome = "ignored"
 			return nil
