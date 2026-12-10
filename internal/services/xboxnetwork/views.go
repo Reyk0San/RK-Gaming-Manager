@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
+	"github.com/drzero42/nexorious/internal/services/igdb"
 	"github.com/uptrace/bun"
 )
 
@@ -57,7 +59,11 @@ type TitleView struct {
 	CollectionLinked   bool            `json:"collection_linked"`
 	InCollection       bool            `json:"in_collection"`
 	ExistingPlatforms  json.RawMessage `json:"existing_platforms"`
-	ImportPlatforms    json.RawMessage `json:"import_platforms"`
+	ImportPlatforms    []string        `json:"import_platforms"`
+	ImportDiagnostic   string          `json:"import_diagnostic,omitempty"`
+	CatalogPlatformIDs string          `bun:"catalog_platform_ids" json:"-"`
+	Reported           []string        `bun:"reported,array" json:"-"`
+	Blocked            []string        `bun:"blocked,array" json:"-"`
 	ID                 string          `json:"title_id"`
 	External           string          `json:"external_game_id"`
 	Name               string          `json:"name"`
@@ -119,10 +125,9 @@ CASE WHEN e.store_link ~ '^[A-Za-z0-9]{12}$' THEN coalesce(t.store_diagnostic,'e
   library.id IS NOT NULL AS in_collection,
   coalesce((SELECT jsonb_agg(p.platform ORDER BY p.platform) FROM user_game_platforms p
    WHERE p.user_game_id=library.id AND p.storefront='microsoft-store' AND (p.external_game_id IS NULL OR p.external_game_id=e.id)), '[]') AS existing_platforms,
-  coalesce((SELECT jsonb_agg(p.slug ORDER BY p.slug) FROM (VALUES ('xbox-one',49),('xbox-series',169),('pc-windows',6)) p(slug,igdb_id)
-   WHERE p.slug=ANY(t.platforms) AND CASE WHEN catalog.igdb_platform_ids IS JSON ARRAY THEN catalog.igdb_platform_ids::jsonb @> jsonb_build_array(p.igdb_id) ELSE false END
-    AND NOT EXISTS (SELECT 1 FROM user_game_platforms existing WHERE existing.user_game_id=library.id
-     AND existing.platform=p.slug AND existing.storefront='microsoft-store' AND existing.external_game_id<>e.id)), '[]') AS import_platforms
+  coalesce(catalog.igdb_platform_ids,'') AS catalog_platform_ids,t.platforms AS reported,
+  ARRAY(SELECT existing.platform FROM user_game_platforms existing WHERE existing.user_game_id=library.id
+    AND existing.storefront='microsoft-store' AND existing.external_game_id<>e.id) AS blocked
 FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id JOIN external_games e ON e.id=t.external_game_id AND e.user_id=c.user_id
 LEFT JOIN games catalog ON catalog.id=e.resolved_igdb_id AND (t.manual_igdb_id IS NULL OR catalog.id=t.manual_igdb_id)
 LEFT JOIN user_games library ON library.game_id=catalog.id AND library.user_id=c.user_id
@@ -131,14 +136,70 @@ JOIN user_games g ON g.id=p.user_game_id AND g.user_id=c.user_id LEFT JOIN progr
 LEFT JOIN progress_observations o ON o.user_game_platform_id=p.id AND o.source_account_id=c.account_id::text
 WHERE p.external_game_id=e.id AND p.storefront='microsoft-store' HAVING count(*)=1) linked ON true WHERE c.user_id=?`
 
+// setImportPlatforms is shared by the read API and by Import under its title
+// and connection locks. Storage formats never enter the API response.
+func (v *TitleView) setImportPlatforms() {
+	v.ImportPlatforms = []string{}
+	v.ImportDiagnostic = ""
+	switch {
+	case v.PlatformConflict:
+		v.ImportDiagnostic = "provider_platform_conflict"
+		return
+	case v.IGDB == nil || v.MatchDiagnostic != nil || (v.MatchLevel != "manual" && v.MatchLevel != "certain"):
+		v.ImportDiagnostic = "match_not_confirmed"
+		return
+	case v.CollectionLinked && v.CollectionPlatform == nil:
+		v.ImportDiagnostic = "multiple_collection_links"
+		return
+	}
+	ids, err := igdb.DecodePlatformIDs(v.CatalogPlatformIDs)
+	if err != nil {
+		v.ImportDiagnostic = "invalid_platform_metadata"
+		return
+	}
+	if len(ids) == 0 {
+		v.ImportDiagnostic = "missing_platform_metadata"
+		return
+	}
+	blocked := false
+	for _, platform := range v.Reported {
+		if !slices.Contains(ids, discoveryPlatformIDs[platform]) {
+			continue
+		}
+		if slices.Contains(v.Blocked, platform) {
+			blocked = true
+			continue
+		}
+		if v.CollectionPlatform == nil || platform == *v.CollectionPlatform {
+			v.ImportPlatforms = append(v.ImportPlatforms, platform)
+		}
+	}
+	slices.Sort(v.ImportPlatforms)
+	v.ImportPlatforms = slices.Compact(v.ImportPlatforms)
+	if len(v.ImportPlatforms) > 0 {
+		return
+	}
+	if blocked {
+		v.ImportDiagnostic = "platform_linked_to_another_title"
+		return
+	}
+	v.ImportDiagnostic = "incompatible_platform"
+}
+
 func (b *Backend) Titles(ctx context.Context, user string, offset, limit int, category, level string) ([]TitleView, error) {
 	rows := []TitleView{}
 	err := b.db.NewRaw(titleSelect+" AND (?='' OR t.category=?) AND (?='' OR (e.resolved_igdb_id IS NULL AND t.manual_igdb_id IS NULL AND t.match_level=?)) ORDER BY e.title,t.title_id LIMIT ? OFFSET ?", user, category, category, level, level, limit, offset).Scan(ctx, &rows)
+	for i := range rows {
+		rows[i].setImportPlatforms()
+	}
 	return rows, err
 }
 func (b *Backend) Title(ctx context.Context, user, id string) (TitleView, error) {
 	var v TitleView
 	err := b.db.NewRaw(titleSelect+" AND t.title_id=?", user, id).Scan(ctx, &v)
+	if err == nil {
+		v.setImportPlatforms()
+	}
 	return v, err
 }
 func (b *Backend) Achievements(ctx context.Context, user, id string, offset, limit int) (json.RawMessage, error) {

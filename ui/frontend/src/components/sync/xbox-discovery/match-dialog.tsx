@@ -12,10 +12,13 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useSearchIGDB } from '@/hooks/use-games';
+import { usePlatforms } from '@/hooks/use-platforms';
 import { platformNames } from './presentation';
 import { XboxCover } from './shared';
 
 const igdbPlatforms: Record<number, string> = {
+  48: 'PlayStation 4',
+  167: 'PlayStation 5',
   6: platformNames['pc-windows'],
   49: platformNames['xbox-one'],
   169: platformNames['xbox-series'],
@@ -36,6 +39,13 @@ export function XboxMatchDialog({
   const [search, setSearch] = useState('');
   const [choice, setChoice] = useState<{ candidate: XboxCandidate; manual: boolean }>();
   const manual = useSearchIGDB(search, { limit: 10 });
+  const { data: platformCatalog } = usePlatforms({ source: 'official' });
+  const registeredPlatformNames = new Map(
+    platformCatalog?.platforms.map((platform) => [
+      platform.igdb_platform_id,
+      platform.display_name,
+    ]),
+  );
   const confirm = useMutation({
     mutationFn: ({ candidate, manual }: NonNullable<typeof choice>) =>
       xboxDiscoveryApi.confirm(title.title_id, epoch, candidate.id, manual),
@@ -55,7 +65,9 @@ export function XboxMatchDialog({
     return rows.map((candidate) => {
       const platforms = candidate.platform_names?.length
         ? candidate.platform_names
-        : candidate.platform_ids?.map((id) => igdbPlatforms[id] ?? `IGDB platform ${id}`);
+        : candidate.platform_ids?.map(
+            (id) => igdbPlatforms[id] ?? registeredPlatformNames.get(id) ?? `IGDB platform ${id}`,
+          );
       const reasons = [
         candidate.title_evidence === 'exact' && 'Exact title',
         candidate.title_evidence === 'normalized' && 'Normalized title',

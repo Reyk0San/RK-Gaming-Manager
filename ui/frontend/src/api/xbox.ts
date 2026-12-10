@@ -102,6 +102,7 @@ export interface XboxTitle {
   reported_platforms: string[] | null;
   existing_platforms: string[];
   import_platforms: string[];
+  import_diagnostic?: string;
   collection_platform: string | null;
   collection_linked: boolean;
   in_collection: boolean;

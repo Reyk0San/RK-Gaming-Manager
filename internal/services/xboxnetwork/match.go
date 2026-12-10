@@ -187,8 +187,7 @@ func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w wo
 			return 0, "", 0, err
 		}
 		for _, row := range rows {
-			var ps []int
-			if json.Unmarshal([]byte(row.Platforms), &ps) == nil {
+			if ps, err := igdb.DecodePlatformIDs(row.Platforms); err == nil {
 				hits = append(hits, candidate{ID: row.ID, Name: row.Title, Cover: row.Cover, Year: row.Year, Platforms: ps})
 			}
 		}
@@ -253,8 +252,7 @@ func assignCandidate(ctx context.Context, tx bun.Tx, account, title string, id i
 	if err = json.Unmarshal([]byte(raw), &item); err != nil {
 		return err
 	}
-	platforms, _ := json.Marshal(item.Platforms)
-	if _, err = tx.NewRaw("INSERT INTO games(id,title,igdb_platform_ids,cover_art_url) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", item.ID, item.Name, string(platforms), item.Cover).Exec(ctx); err != nil {
+	if _, err = tx.NewRaw("INSERT INTO games(id,title,igdb_platform_ids,cover_art_url) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", item.ID, item.Name, igdb.EncodePlatformIDs(item.Platforms), item.Cover).Exec(ctx); err != nil {
 		return err
 	}
 	result, err := tx.NewRaw(`UPDATE external_games e SET resolved_igdb_id=? FROM xbox_titles t WHERE t.external_game_id=e.id AND t.account_id=? AND t.title_id=? AND (e.resolved_igdb_id IS NULL OR e.resolved_igdb_id=?)`, id, account, title, id).Exec(ctx)
@@ -351,9 +349,8 @@ func (b *Backend) ApproveSelection(ctx context.Context, user, title, epoch strin
 			}) {
 			return ErrInvalidSelection
 		}
-		ids, _ := json.Marshal(metadata.PlatformIDs)
 		if _, err = tx.NewRaw(`INSERT INTO games(id,title,igdb_platform_ids,cover_art_url,release_date) VALUES(?,?,?,?,?)
-			ON CONFLICT DO NOTHING`, id, metadata.Title, string(ids), metadata.CoverArtURL, metadata.ReleaseDate).Exec(ctx); err != nil {
+			ON CONFLICT DO NOTHING`, id, metadata.Title, igdb.EncodePlatformIDs(metadata.PlatformIDs), metadata.CoverArtURL, metadata.ReleaseDate).Exec(ctx); err != nil {
 			return err
 		}
 		if _, err = tx.NewRaw("UPDATE external_games SET resolved_igdb_id=? WHERE id=? AND user_id=?", id, row.External, user).Exec(ctx); err != nil {

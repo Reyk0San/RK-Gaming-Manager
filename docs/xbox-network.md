@@ -374,3 +374,40 @@ The F.2 automated qualification uses synthetic account and title fixtures. Micro
 A read-only audit of the existing lockfile on 2026-12-10 reported 93 vulnerable packages or affected dependents (13 critical, 68 high, 7 moderate, 5 low). With `--omit=dev`, npm reported 44 (1 critical, 43 high). The 49 entries removed by that flag are development-only by dependency classification; build and CI processes remain exposed to the applicable advisories. The production set includes Seroval through TanStack Router, the Tiptap and ProseMirror editor chain, and Zod. Those entries are in browser dependencies. Exploitability depends on whether the app reaches the affected deserialization, editor or schema operations with untrusted input. The advisory report alone does not establish that reachability. Vite dev-server and Windows editor-spawn advisories apply to development paths, and lint and test dependencies are outside the deployed application runtime.
 
 ProseMirror View 1.42.3, Tiptap 3.30.5 and Zod 4.6.6 are same-major candidate floors from the advisory ranges. Seroval needs a version outside all cited ranges (above 1.6.7) and a compatible TanStack Router dependency set. npm did not report an automatic fix for the affected direct production roots. Verify availability and the lockfile resolution of compatible updates together in a dependency PR. A major upgrade is only needed if a supported patched line cannot be resolved with the current dependency majors. Treat the unresolved critical production-chain advisory as a publication blocker pending remediation or a documented reachability assessment. The lockfile and dependency constraints remain unchanged in F.2.
+
+## F.2.1 platform compatibility on existing collections
+
+The Sanctuary operator deployed F.2 on the isolated stack and verified title discovery, filters, sorting, pagination and IGDB confirmation. Back 4 Blood appeared as **Confirmed manually** and **In your collection**, but its unlinked Xbox One Microsoft Store entry had no **Link** action. The database stored IGDB platform IDs as `169,48,6,167,49` in the existing `games.igdb_platform_ids` text column. The F.2 eligibility query only accepted a JSON array, so it discarded the Xbox One ID 49. Grounded and Forza Horizon 5 used JSON and did not hit that read restriction.
+
+### Storage and compatibility
+
+| Path | Historical behavior and F.2.1 contract |
+|---|---|
+| IGDB game creation | `GamesHandler.metadataToGame`, used by the IGDB import endpoint, historically joined platform IDs into CSV. It now writes a JSON array through the shared encoder. |
+| IGDB metadata refresh and library import | The refresh worker and the import pipeline's metadata builder already wrote JSON numeric arrays. They now call the same encoder. Library export and historical JSON interchange carry the IGDB game ID and user platform records. They do not serialize the raw catalog text. The presence of CSV alone cannot establish how the Sanctuary row was created. |
+| Xbox matching | Local candidate lookup accepts both historical CSV and JSON. Xbox confirmation uses the canonical JSON encoder for new catalog rows and preserves existing catalog entries and durable matches. |
+| Steam and PlayStation | Storefront progress uses collection platform and source records. Sync's IGDB search hints come from platform reference IDs via `platformresolution.IGDBPlatformIDsForExternalGame`. These paths do not parse the catalog text. |
+| Xbox title, Discovery and Import | All three use the same compatibility calculation. Import reruns it inside the transaction after acquiring the existing account and title locks. |
+
+Numeric platform IDs are stored as a JSON array in the existing text column. Missing data is written as SQL NULL. Historical CSV remains readable. The decoder accepts whitespace around values, removes duplicates and normalizes to sorted positive signed 32-bit integers. It rejects the whole value if any element is malformed or out of range. A bad row therefore cannot authorize a link or cause the entire Discovery response to fail. Eligibility still requires a confirmed IGDB match, a reported compatible Xbox platform and an available collection target. When no target can be offered, `import_diagnostic` reports the reason, including absent or malformed metadata, provider conflict, incompatible platform, a platform linked to another Title ID, a pending match or multiple existing links.
+
+The Back 4 Blood regression fixture is expected to return this eligibility before the first link.
+
+```json
+{
+  "in_collection": true,
+  "collection_linked": false,
+  "existing_platforms": ["xbox-one"],
+  "import_platforms": ["xbox-one"]
+}
+```
+
+### Sanctuary verification and rollback
+
+1. Keep the current isolated F.2 image and record its digest. Verify a PostgreSQL backup to a separate database and keep the matching encryption key and private configuration. Keep the Back 4 Blood CSV and collection row intact for the regression.
+2. Build the reviewed F.2.1 commit locally and point only `rk-xbox-test` at it using the existing trusted HTTPS endpoint. F.2.1 uses the F.2 schema. Read Discovery and the title endpoint for `210179407`; the response should match the eligibility above and the UI should show **Link**.
+3. Before linking, check Owned, In Progress, the existing notes and rating, and the explicit zero hours. In the link dialog select the existing Microsoft Store Xbox One platform and enable **Sync Xbox progress to this platform**. Verify there is one platform row, the source snapshot reports 67,020 seconds and 15/93 achievements with 220/1380 Gamerscore, and effective playtime remains zero. Repeat the request and verify it is ignored. Disable projection, confirm zero still takes precedence, then explicitly clear the manual value and verify the last projected measurement of 18.62 hours is restored.
+4. Check the other test user's unlinked platform and the historical account's existing active link. Review that the Steam and PlayStation associations are still present where they existed. Verify both RK users sharing the same XUID retain distinct account histories. Resume the remaining F.2 import qualification only after the F.2.1 regression passes.
+5. For rollback, stop the test application and workers and restore the pinned F.2 image against the same schema. F.2 will again omit CSV-backed link options. An image rollback keeps completed collection links and manual edits. Use the verified backup in a separate database for an exact restoration if needed.
+
+The automated tests use PostgreSQL 18 and synthetic accounts. They exercise historical CSV, current JSON, missing and malformed data, existing links and a mixed-format batch. Sanctuary acceptance remains manual. The F.2 Seroval/TanStack Router production advisory remains a publication blocker pending remediation or a documented reachability assessment.

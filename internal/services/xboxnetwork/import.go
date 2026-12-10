@@ -3,7 +3,6 @@ package xboxnetwork
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 
@@ -55,12 +54,8 @@ func (b *Backend) Import(ctx context.Context, user, title string, in ImportSelec
 		if err = tx.NewRaw(titleSelect+" AND t.title_id=?", user, title).Scan(ctx, &row); err != nil {
 			return err
 		}
-		var platforms []string
-		if err = json.Unmarshal(row.ImportPlatforms, &platforms); err != nil {
-			return err
-		}
-		if row.PlatformConflict || !slices.Contains(platforms, in.Platform) || row.MatchDiagnostic != nil ||
-			row.IGDB == nil || *row.IGDB != in.IGDB || (row.MatchLevel != "manual" && row.MatchLevel != "certain") {
+		row.setImportPlatforms()
+		if row.IGDB == nil || *row.IGDB != in.IGDB || !slices.Contains(row.ImportPlatforms, in.Platform) {
 			return ErrInvalidSelection
 		}
 		id, created, err := usergame.PreparePlatformLink(ctx, tx, user, in.IGDB, in.Platform, "microsoft-store", in.Ownership)

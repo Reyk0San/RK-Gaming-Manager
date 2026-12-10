@@ -13,7 +13,14 @@ import { useAuth } from '@/providers/auth-provider';
 import { Route, type XboxFilters } from '@/routes/_authenticated/sync/xbox';
 import { XboxImportDialog } from './import-dialog';
 import { XboxMatchDialog } from './match-dialog';
-import { canImport, categoryNames, matchNames, platformNames, selectClass } from './presentation';
+import {
+  canImport,
+  categoryNames,
+  importRestriction,
+  matchNames,
+  platformNames,
+  selectClass,
+} from './presentation';
 import { XboxCover, XboxMeasurements } from './shared';
 
 const pageSize = 24;
@@ -450,6 +457,7 @@ function TitleCard({
   onReview: (element: HTMLElement) => void;
   onImport: (element: HTMLElement) => void;
 }) {
+  const restriction = importRestriction(title);
   const sources = [
     title.from_activity && 'Activity',
     title.from_achievements && 'Achievement history',
@@ -483,9 +491,7 @@ function TitleCard({
             {known || 'No platform reported'}
             {sources && ` · ${sources}`}
           </p>
-          {title.match_diagnostic && (
-            <p className="text-xs text-muted-foreground">IGDB match needs attention.</p>
-          )}
+          {restriction && <p className="text-xs text-muted-foreground">{restriction}</p>}
         </div>
         {canImport(title) && (
           <input

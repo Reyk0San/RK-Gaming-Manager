@@ -15,6 +15,12 @@ vi.mock('@/hooks/use-games', async (importOriginal) => ({
   useSearchIGDB: vi.fn(),
 }));
 
+vi.mock('@/hooks/use-platforms', () => ({
+  usePlatforms: () => ({
+    data: { platforms: [{ igdb_platform_id: 130, display_name: 'Nintendo Switch' }] },
+  }),
+}));
+
 const api = vi.mocked(xboxDiscoveryApi);
 const search = vi.mocked(useSearchIGDB);
 const counts = { total: 26, confirmed: 2, probable: 1, ambiguous: 1, unmatched: 22, linked: 0 };
@@ -125,7 +131,8 @@ it('requires explicit candidate confirmation and supports manual IGDB search', a
             name: 'Racing',
             release_year: '2021',
             game_type: 'main game',
-            platform_ids: [49],
+            platform_ids: [48, 167, 49, 169, 6, 130, 999],
+            cover_art_url: 'https://images.igdb.com/fixture.jpg',
             title_evidence: 'exact',
           },
         ],
@@ -137,9 +144,11 @@ it('requires explicit candidate confirmation and supports manual IGDB search', a
   fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
   const dialog = screen.getByRole('dialog', { name: 'Review IGDB match' });
   expect(within(dialog).getByRole('button', { name: 'Confirm match' })).toBeDisabled();
-  fireEvent.click(
-    within(dialog).getByRole('radio', { name: /Racing.*2021.*Xbox One.*Exact title/ }),
-  );
+  const candidate = within(dialog).getByRole('radio', {
+    name: /Racing.*PlayStation 4.*PlayStation 5.*Xbox One.*Xbox Series X\|S.*Windows PC.*Nintendo Switch.*IGDB platform 999.*Exact title/,
+  });
+  expect(dialog.querySelector('img')).toHaveAttribute('src', 'https://images.igdb.com/fixture.jpg');
+  fireEvent.click(candidate);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm match' }));
   await waitFor(() => expect(api.confirm).toHaveBeenCalledWith('100', 'fixture-epoch', 76, false));
   await screen.findByText('IGDB match confirmed for Racing.');
@@ -169,9 +178,13 @@ it('links an existing platform without replacing ownership', async () => {
     data([
       {
         ...defaults,
+        title_id: '210179407',
+        name: 'Back 4 Blood',
+        matched_name: 'Back 4 Blood',
+        matched_igdb_id: 116200,
         in_collection: true,
         existing_platforms: ['xbox-one'],
-        import_platforms: ['xbox-one', 'xbox-series'],
+        import_platforms: ['xbox-one'],
       },
     ]),
   );
@@ -179,21 +192,38 @@ it('links an existing platform without replacing ownership', async () => {
   render(<Page />);
   fireEvent.click(await screen.findByRole('button', { name: 'Link' }));
   const dialog = screen.getByRole('dialog', { name: 'Link Xbox title' });
-  fireEvent.change(within(dialog).getByRole('combobox', { name: 'Target platform' }), {
-    target: { value: 'xbox-one' },
-  });
+  expect(within(dialog).getByRole('combobox', { name: 'Target platform' })).toHaveValue('xbox-one');
   expect(within(dialog).getByText('Existing ownership will be kept.')).toBeVisible();
   fireEvent.click(within(dialog).getByRole('checkbox', { name: /Sync Xbox progress/ }));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
   await waitFor(() =>
-    expect(api.importTitle).toHaveBeenCalledWith('100', {
+    expect(api.importTitle).toHaveBeenCalledWith('210179407', {
       epoch: 'fixture-epoch',
-      igdb_id: 125,
+      igdb_id: 116200,
       platform: 'xbox-one',
       ownership_status: '',
       sync_from_source: true,
     }),
   );
+});
+
+it.each([
+  ['missing_platform_metadata', /platform data is missing/],
+  ['invalid_platform_metadata', /platform data is invalid/],
+  ['incompatible_platform', /No reported Xbox platform matches/],
+  ['platform_linked_to_another_title', /already linked to another Xbox title/],
+  ['provider_platform_conflict', /Xbox reported conflicting platforms/],
+  ['match_not_confirmed', /Confirm the IGDB match/],
+  ['multiple_collection_links', /linked to multiple collection platforms/],
+])('explains why linking is unavailable for %s', async (diagnostic, message) => {
+  api.titles.mockResolvedValue(
+    data([
+      { ...defaults, in_collection: true, import_platforms: [], import_diagnostic: diagnostic },
+    ]),
+  );
+  render(<Page />);
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Link' })).not.toBeInTheDocument();
 });
 
 it('asks for new ownership and a platform when there are multiple choices', async () => {

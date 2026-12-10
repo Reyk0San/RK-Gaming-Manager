@@ -86,6 +86,7 @@ func (b *Backend) Discovery(ctx context.Context, user string, q DiscoveryQuery) 
 		return tx.NewRaw(base+"SELECT * FROM titles "+filter+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(append([]any{user}, args...), q.Limit, q.Offset)...).Scan(ctx, &out.Titles)
 	})
 	for i := range out.Titles {
+		out.Titles[i].setImportPlatforms()
 		out.Titles[i].StoreURL = out.Titles[i].VerifiedStoreURL
 	}
 	return out, err
