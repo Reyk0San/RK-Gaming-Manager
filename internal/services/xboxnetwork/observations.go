@@ -25,7 +25,8 @@ type observation struct {
 	Unlocked       bool       `json:"unlocked"`
 	Secret         bool       `json:"secret"`
 	At             *time.Time `json:"unlocked_at,omitempty"`
-	Points         int        `json:"gamerscore"`
+	Points         *int       `json:"gamerscore,omitempty"`
+	PointsKnown    bool       `json:"gamerscore_known,omitempty"`
 	MediaReason    string     `json:"media_reason,omitempty"`
 	MediaStatus    string     `json:"media_status"`
 	RarityStatus   string     `json:"rarity_status"`
@@ -68,14 +69,19 @@ func achievement(raw json.RawMessage, title string) (observation, bool) {
 	default:
 		return observation{}, false
 	}
+	points := 0
 	for _, reward := range a.Rewards {
 		if strings.EqualFold(reward.Type, "Gamerscore") {
 			v, e := strconv.ParseUint(reward.Value, 10, 31)
-			if e != nil || v > math.MaxInt32-uint64(o.Points) {
+			if e != nil || v > math.MaxInt32-uint64(points) {
 				return observation{}, false
 			}
-			o.Points += int(v)
+			points += int(v)
+			o.PointsKnown = true
 		}
+	}
+	if o.PointsKnown {
+		o.Points = &points
 	}
 	o.Rarity, o.RarityCategory, o.RarityStatus = achievementRarity(a.Rarity)
 	media := inspectAchievementMedia(a.MediaAssets, o.Secret && !o.Unlocked, nil)
@@ -257,10 +263,14 @@ func (b *Backend) step(ctx context.Context, tx bun.Tx, c activeConnection, heade
 		return code, "", 0, err
 	}
 	if w.Kind == "detail" {
+		order, _ := json.Marshal(prior)
 		_, err = tx.NewRaw(`UPDATE xbox_titles t SET achievements=s.items,earned=s.earned,possible=s.total,score=s.score,max_score=s.max_score,achievement_status='complete',achievements_at=now()
- FROM (SELECT coalesce(jsonb_agg(item ORDER BY item_key),'[]'::jsonb) items,count(*) FILTER(WHERE (item->>'unlocked')::boolean) earned,count(*) total,
- coalesce(sum((item->>'gamerscore')::integer) FILTER(WHERE (item->>'unlocked')::boolean),0) score,coalesce(sum((item->>'gamerscore')::integer),0) max_score
- FROM xbox_achievement_stage WHERE run_id=? AND title_id=?) s WHERE t.account_id=? AND t.title_id=?`, w.RunID, w.TitleID, c.AccountID, w.TitleID).Exec(ctx)
+ FROM (SELECT coalesce(jsonb_agg(item ORDER BY provider.ord),'[]'::jsonb) items,count(*) FILTER(WHERE (item->>'unlocked')::boolean) earned,count(*) total,
+ CASE WHEN count(*) FILTER(WHERE (item->>'unlocked')::boolean AND item->>'gamerscore' IS NULL)=0 THEN
+ coalesce(sum((item->>'gamerscore')::integer) FILTER(WHERE (item->>'unlocked')::boolean),0) END score,
+ CASE WHEN count(*) FILTER(WHERE item->>'gamerscore' IS NULL)=0 THEN coalesce(sum((item->>'gamerscore')::integer),0) END max_score
+ FROM xbox_achievement_stage JOIN jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS provider(key,ord) ON provider.key=item_key
+ WHERE run_id=? AND title_id=?) s WHERE t.account_id=? AND t.title_id=?`, string(order), w.RunID, w.TitleID, c.AccountID, w.TitleID).Exec(ctx)
 		if err == nil {
 			err = project(ctx, tx, c, w.TitleID)
 		}

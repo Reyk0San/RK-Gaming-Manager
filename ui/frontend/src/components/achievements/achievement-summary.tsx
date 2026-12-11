@@ -1,8 +1,11 @@
 import type { AchievementCategoryCount } from './types';
+import { cn } from '@/lib/utils';
 import { Progress } from '@/components/ui/progress';
 
 interface AchievementSummaryProps {
   unlocked: number;
+  xbox?: boolean;
+  gamerscore?: boolean;
   total: number;
   syncedAt?: string | null;
   counts?: AchievementCategoryCount[];
@@ -13,6 +16,8 @@ interface AchievementSummaryProps {
 export function AchievementSummary({
   unlocked,
   total,
+  xbox,
+  gamerscore,
   syncedAt,
   counts,
   officialPercent,
@@ -20,18 +25,28 @@ export function AchievementSummary({
 }: AchievementSummaryProps) {
   const progress = total > 0 ? (unlocked / total) * 100 : null;
   const stats = [
-    { label: 'Unlocked', value: unlocked },
+    { label: gamerscore ? 'Earned' : 'Unlocked', value: unlocked },
     { label: 'Total', value: total },
     { label: 'Remaining', value: total - unlocked },
   ];
 
+  const displayPercent = progress?.toFixed(xbox ? 2 : 1);
+  const formatValue = (value: number) => (gamerscore ? `${value.toLocaleString()} G` : value);
   return (
     <div className="space-y-4 rounded-lg border bg-muted/30 p-4 sm:p-5">
+      {gamerscore && <h3 className="text-sm font-semibold">Gamerscore</h3>}
       <dl className="grid grid-cols-3 gap-3">
         {stats.map(({ label, value }) => (
           <div key={label} className="flex flex-col-reverse gap-0.5">
             <dt className="text-xs text-muted-foreground sm:text-sm">{label}</dt>
-            <dd className="text-2xl font-semibold tabular-nums">{value}</dd>
+            <dd
+              className={cn(
+                'font-semibold tabular-nums',
+                xbox ? 'break-words text-lg sm:text-2xl' : 'text-2xl',
+              )}
+            >
+              {formatValue(value)}
+            </dd>
           </div>
         ))}
       </dl>
@@ -39,15 +54,15 @@ export function AchievementSummary({
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2 text-sm">
             <span className="text-muted-foreground">
-              {counts ? 'Trophies unlocked' : 'Completion'}
+              {gamerscore ? 'Gamerscore earned' : counts ? 'Trophies unlocked' : 'Completion'}
             </span>
-            <span className="font-semibold tabular-nums">{progress.toFixed(1)}%</span>
+            <span className="font-semibold tabular-nums">{displayPercent}%</span>
           </div>
           <Progress
-            className="h-2"
+            className={xbox ? 'h-2 [&>div]:bg-green-700 dark:[&>div]:bg-green-400' : 'h-2'}
             value={progress}
-            aria-label="Achievement completion"
-            getValueLabel={() => `${progress.toFixed(1)}%`}
+            aria-label={gamerscore ? 'Gamerscore completion' : 'Achievement completion'}
+            getValueLabel={() => `${displayPercent}%`}
           />
         </div>
       )}
@@ -73,7 +88,8 @@ export function AchievementSummary({
       )}
       {syncedAt && (
         <p className="text-xs text-muted-foreground">
-          Last successful sync <time dateTime={syncedAt}>{formatDateTime(syncedAt)}</time>
+          {xbox ? 'Last achievement observation' : 'Last successful sync'}{' '}
+          <time dateTime={syncedAt}>{formatDateTime(syncedAt)}</time>
         </p>
       )}
     </div>

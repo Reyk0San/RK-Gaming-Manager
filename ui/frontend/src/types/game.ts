@@ -83,6 +83,7 @@ export interface UserGamePlatform {
   id: string;
   platform?: string;
   storefront?: string;
+  external_game_id?: string | null;
   platform_details?: Platform;
   storefront_details?: Storefront;
   store_url?: string;

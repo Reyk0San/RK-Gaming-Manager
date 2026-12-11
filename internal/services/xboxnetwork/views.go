@@ -235,7 +235,9 @@ func (b *Backend) Achievements(ctx context.Context, user, id string, offset, lim
  'media',(SELECT jsonb_object_agg(status,n) FROM (SELECT coalesce(item->>'media_status','unmeasured') status,count(*) n FROM jsonb_array_elements(t.achievements) item GROUP BY 1) m),
  'media_reasons',(SELECT jsonb_object_agg(reason,n) FROM (SELECT item->>'media_reason' reason,count(*) n FROM jsonb_array_elements(t.achievements) item WHERE item->>'media_reason' IS NOT NULL GROUP BY 1) m),
  'rarity',(SELECT jsonb_object_agg(status,n) FROM (SELECT coalesce(item->>'rarity_status','unmeasured') status,count(*) n FROM jsonb_array_elements(t.achievements) item GROUP BY 1) r)),
- 'items',coalesce((SELECT jsonb_agg((p.item - 'media_status' - 'media_reason' - 'rarity_status') ORDER BY p.n) FROM (SELECT item,n FROM jsonb_array_elements(t.achievements) WITH ORDINALITY AS a(item,n) ORDER BY n LIMIT ? OFFSET ?) p),'[]')) FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id WHERE c.user_id=? AND t.title_id=?`, limit, offset, user, id).Scan(ctx, &value)
+ 'items',coalesce((SELECT jsonb_agg((CASE WHEN p.item->>'secret'='true' AND p.item->>'unlocked'='false' THEN
+   (p.item - 'name' - 'description' - 'image_url' - 'unlocked_at' - 'rarity' - 'rarity_category') || '{"name":"Secret achievement"}'::jsonb
+  ELSE p.item END - 'media_status' - 'media_reason' - 'rarity_status' - 'gamerscore_known') ORDER BY p.n) FROM (SELECT item,n FROM jsonb_array_elements(t.achievements) WITH ORDINALITY AS a(item,n) ORDER BY n LIMIT ? OFFSET ?) p),'[]')) FROM xbox_titles t JOIN xbox_connections c ON c.account_id=t.account_id WHERE c.user_id=? AND t.title_id=?`, limit, offset, user, id).Scan(ctx, &value)
 	return json.RawMessage(value), err
 }
 func (b *Backend) Link(ctx context.Context, user, title, platform string, enabled *bool) error {

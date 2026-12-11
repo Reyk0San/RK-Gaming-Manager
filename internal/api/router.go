@@ -398,6 +398,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		userGamesGroup.GET("/:id", ugh.HandleGetUserGame)
 		userGamesGroup.GET("/:id/steam-progress", ugh.HandleSteamProgress)
 		userGamesGroup.GET("/:id/platforms/:platform_id/playstation-progress", ugh.HandlePlayStationProgress)
+		userGamesGroup.GET("/:id/platforms/:platform_id/xbox-progress", ugh.HandleXboxProgress)
 		userGamesGroup.PUT("/:id", ugh.HandleUpdateUserGame)
 		userGamesGroup.DELETE("/:id", ugh.HandleDeleteUserGame)
 		userGamesGroup.PUT("/:id/progress", ugh.HandleUpdateProgress)

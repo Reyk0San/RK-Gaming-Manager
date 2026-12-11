@@ -56,6 +56,7 @@ interface UserGamePlatformApiResponse {
   id: string;
   platform?: string;
   storefront?: string;
+  external_game_id?: string | null;
   platform_details?: PlatformApiResponse;
   storefront_details?: StorefrontApiResponse;
   is_available: boolean;

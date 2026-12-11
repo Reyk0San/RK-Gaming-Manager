@@ -435,3 +435,38 @@ In Discovery, choose **Refresh game metadata** on an incomplete confirmed title.
 5. For rollback, let F.2.2 `metadata_fetch` jobs on the `metadata_refresh` queue finish before stopping the test application and workers. F.2.1 workers can replace fields with NULL from a partial response. Restore the pinned F.2.1 image on the existing schema. For an immediate rollback during an outage, or to recover the exact prior state, restore the verified pre-F.2.2 backup to a separate database and point F.2.1 at it.
 
 The Seroval/TanStack Router production advisory remains a publication blocker pending remediation or a documented reachability assessment.
+
+## F.3 achievements and Gamerscore in the collection
+
+A linked Microsoft Store platform shows the shared Achievements panel used by Steam and PlayStation. Xbox uses green indicators, a separate per-game Gamerscore summary, the Xbox achievement observation date and the collection sync setting. Manual overrides and effective collection counters, including zero, are shown separately when an override exists. They do not determine the individual achievement list.
+
+### API and snapshot behavior
+
+`GET /api/user-games/{id}/platforms/{platform_id}/xbox-progress` resolves the signed-in user's owned platform, its external association and the active account in one read. It never accepts a provider account or Title ID from the browser. Xbox One, Xbox Series X|S and Windows PC links may point to different Title IDs even for one IGDB game. A different or disconnected account cannot read their previous observations until the original account reconnects.
+
+The response carries `available`, `historical`, `observed_at`, nullable summary counters and Gamerscore, `sync_from_source`, manual and effective collection counts, and a paginated list. `status` accepts `all`, `unlocked`, `locked` and `secret`. `q` searches the visible name and description. `sort` accepts `provider`, `name`, `date`, `gamerscore` and `rarity`. Missing sort values come last. Ties use snapshot order. The service applies filters to the complete saved snapshot before using `offset` and `limit` (maximum 100). Responses use `Cache-Control: no-store`.
+
+New complete snapshots retain Xbox's pagination order. Earlier snapshots retain their existing deterministic order until an Xbox sync replaces them. Partial or unavailable refreshes retain the prior complete snapshot and mark it historical in the collection. Its date remains the actual achievement observation date. With no complete snapshot the panel displays Unavailable without manufacturing counters. The title-level endpoint remains usable by Discovery and diagnostic clients.
+
+Game Gamerscore is calculated only from complete observations. Unlocked and total scores are nullable independently because a reward can be absent. Zero earned with zero unlocked is valid. Older snapshots can contain an ambiguous zero produced when the provider reward was absent. The collection view treats such legacy per-achievement zeros as unknown until an explicit zero is captured by a newer sync. Profile Gamerscore is separate.
+
+The read API redacts locked secret names, descriptions, images, dates and rarity before filtering or returning them. Only an observed public Gamerscore reward may appear on a locked secret. Unlocked secret achievements retain their badge and available details. Icon URLs are revalidated with the E.3.2 rules. Grid and List share lazy-loaded icons with stable dimensions and a trophy fallback. The numeric rarity sort appears only when the snapshot has visible measured rarity. Preferences are stored separately for Xbox.
+
+### Sanctuary test build, qualification and rollback
+
+1. Build the reviewed commit with `docker build -t rk-gaming-manager:f3 .` and validate the isolated Dockge configuration with `docker compose -f deploy/docker/compose.rk.yml config --quiet` and the test stack's existing environment. Keep the pinned F.2.2 image and a verified pre-F.3 PostgreSQL backup. F.3 uses the same schema.
+2. On the isolated stack, check Back 4 Blood Xbox One (15/93, 220/1380 G), both Dead Cells associations (PC 10/115, 120/2430 G and Xbox One 7/115, 80/2430 G), Forza Horizon 5 Xbox One (3/164, 30/3000 G) and Wolfenstein PC (4/50, 50/1000 G). These are historical reference values. Compare with the current observation if a new sync changed them.
+3. Check Helldivers 2 Windows PC for Unavailable. Use a confirmed linked copy of DOOM Eternal if available to inspect locked and unlocked secrets and accepted Xbox icons. Verify the app keeps protected text and URLs out of both the response and DOM, and that rejected or broken artwork shows the fallback.
+4. Verify search, all four filters, the supported sorts and pagination. Switch between Grid and List. Check keyboard focus, touch targets, light and dark themes and widths of 320, 390, 464, 768 and 1440 px. Compare the observation timestamp before and after a partial refresh.
+5. Check a manual zero, explicit removal of the override, sync disabled, two RK users who share an XUID, and the same user switching Xbox accounts. Reconnect the original account and compare the retained snapshot. Recheck Steam, PlayStation, and Xbox Discovery and imports.
+6. Stop the isolated app and workers and restore the pinned F.2.2 image against the same schema for rollback. To restore the exact pre-F.3 snapshot ordering and metadata, restore the verified backup to a separate database. A subsequent complete sync from the pinned version can also rebuild snapshots using its original ordering.
+
+### Open limitations and security register
+
+- F.2-03. Discovery special-character search normalization remains open.
+- F.2-04. Unavailable total playtime shown as zero remains open outside this panel.
+- F.2-05. Not Started despite observed progress remains open.
+- F.2-06. Inconsistent HLTB values still require investigation.
+- SEC-01. On 2026-12-11, npm audit reported 56 affected entries (2 critical) and 30 with `--omit=dev` (1 critical). The prior audit reported 93 and 44 with the same lockfile. Seroval/TanStack Router remains a publication blocker pending remediation or a documented reachability assessment.
+
+The automated runs use synthetic fixtures and do not qualify the live Xbox endpoints or Sanctuary.

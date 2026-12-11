@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { PlatformPlaytime } from '@/components/games/platform-playtime';
 import { SteamAchievements } from '@/components/games/steam-achievements';
 import { PlayStationTrophies } from '@/components/games/playstation-trophies';
+import { XboxAchievements } from '@/components/games/xbox-achievements';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import {
   useUserGame,
@@ -604,6 +605,18 @@ export function GameDetailPage() {
         .filter((platform) => platform.storefront === 'playstation-store')
         .map((platform) => (
           <PlayStationTrophies
+            key={platform.id}
+            gameId={game.id}
+            platformId={platform.id}
+            platform={platform.platform_details?.display_name || platform.platform}
+          />
+        ))}
+      {game.platforms
+        .filter(
+          (platform) => platform.storefront === 'microsoft-store' && platform.external_game_id,
+        )
+        .map((platform) => (
+          <XboxAchievements
             key={platform.id}
             gameId={game.id}
             platformId={platform.id}
