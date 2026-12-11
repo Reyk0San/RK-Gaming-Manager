@@ -365,3 +365,28 @@ de référence : `go test -timeout 600s ./...`, `npm test` dans `ui/frontend`,
 validation Compose. Les tests d’intégration Go utilisent PostgreSQL 18 via
 Testcontainers et nécessitent un daemon Docker accessible. Une indisponibilité
 de dépendances ou de Docker est un blocage de validation, pas un test réussi.
+
+## Qualification Xbox Network
+
+La vérification native de l’accès au profil requiert une application Microsoft appartenant à l’opérateur. Les droits de lecture intertitres restent à qualifier. Les étapes Dockge, les requêtes PostgreSQL et le retour arrière figurent dans le [guide Xbox Network](xbox-network.md).
+
+
+## Xbox backend qualification in Dockge
+
+Use a separate project, application image built locally from the reviewed PR, HTTPS endpoint, port and fresh named volumes. Leave RK_DATABASE_URL empty for the project's own PostgreSQL. Set RK_XBOX_CLIENT_ID to the public ID of the operator-owned Entra registration in that project's environment. Keep RK_SESSION_COOKIE_SECURE enabled. The optional XBOX_SYNC_BATCH_SIZE and XBOX_SYNC_INTERVAL control batch size and periodic scheduling. Review the resolved Compose mounts privately because the rendered configuration contains credentials. The app applies the additive Xbox migration through its existing migration workflow. Record the image digest and keep a pre-migration PostgreSQL dump plus the matching encryption key. To revert an installation, restore the dump to a separate database and point the previous image at the verified restore. Reverting migration 05 removes E.2 diagnostics. Reverting migration 04 removes Xbox-specific tables and their data. Keep the original backup and key for a complete restore. [E.2 operator checks and rollback](xbox-network.md#operator-checks-and-rollback). [Backend qualification and API](xbox-network.md#isolated-backend-qualification)
+
+For the E.3 qualification in `rk-xbox-test`, keep the deployment local and run the bounded metadata diagnostic with the test registration. Compare collection time against projection time before approving the next phase. The additive migration 06 can be reverted independently of the Xbox account schema. [E.3 checks, migration and rollback](xbox-network.md#e3-enrichment-and-isolated-qualification)
+
+The E.3.1 procedure uses a private, bounded qualification run on `rk-xbox-test` to distinguish rejected Xbox asset formats and verify French Store identities. It uses the E.3 schema and can be reverted to the pinned E.3 image. [Build, qualification and rollback instructions](xbox-network.md#e31-qualification-on-truenas-scale)
+
+E.3.2 adds a durable Xbox match decision and a bounded image-key decoder. Qualify the isolated Dockge stack after migration 07 and keep both pre-upgrade and post-upgrade backups if schema rollback is planned. [Isolated build, verification, and rollback](xbox-network.md#e32-acceptance-on-sanctuary)
+
+F.1 introduces the Xbox Network account card under Sync. Use the isolated `rk-xbox-test` stack, keep the E.3.2 image available and qualify connection, reauthorization and disconnection before advancing to the next frontend phase. [F.1 account qualification and rollback](xbox-network.md#f1-account-connection-on-sanctuary)
+
+F.2 ajoute **Xbox Discovery** depuis **Sync → Xbox Network**. La page affiche le catalogue détecté, permet de confirmer une correspondance IGDB et d’importer ou de lier explicitement un titre à une plateforme de la collection. Les imports groupés demandent une sélection et rendent un résultat par titre. Le temps manuel, y compris zéro, garde la priorité sur la projection Xbox. Le test doit rester sur `rk-xbox-test` avec la base et la clé sauvegardées. Cette phase conserve le schéma F.1. [Contrats, qualification Sanctuary et retour arrière F.2](xbox-network.md#f2-discovery-review-and-collection-import)
+
+F.2.1 corrige le blocage de la liaison à une plateforme Xbox existante quand les identifiants IGDB sont stockés en CSV. Discovery et Import acceptent le CSV historique et les tableaux JSON numériques, avec un motif affiché si aucune liaison n’est possible. Les nouvelles écritures utilisent un tableau JSON dans la colonne texte existante. Le déploiement et la vérification manuelle restent à faire sur la pile isolée avant de reprendre la qualification des imports. [Vérification F.2.1 et retour arrière](xbox-network.md#f21-platform-compatibility-on-existing-collections)
+
+F.2.2 déclenche l’enrichissement IGDB en arrière-plan après confirmation et import Xbox. **Refresh game metadata** permet de réparer Grounded et Wolfenstein sur la pile isolée sans supprimer leurs fiches ni modifier leurs correspondances. La mise à jour est partagée par identifiant IGDB et conserve les données personnelles et les observations Xbox. [Qualification F.2.2 et retour arrière](xbox-network.md#f22-igdb-catalog-enrichment)
+
+F.3 affiche les succès Xbox et le Gamerscore par plateforme liée dans la fiche de collection. Le panneau distingue l’observation Xbox des compteurs manuels, protège les succès secrets verrouillés et conserve une observation complète lorsque la synchronisation suivante est partielle. [Qualification isolée, limitations et retour arrière F.3](xbox-network.md#f3-achievements-and-gamerscore-in-the-collection)

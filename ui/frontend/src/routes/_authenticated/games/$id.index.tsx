@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { PlatformPlaytime } from '@/components/games/platform-playtime';
 import { SteamAchievements } from '@/components/games/steam-achievements';
 import { PlayStationTrophies } from '@/components/games/playstation-trophies';
+import { XboxAchievements } from '@/components/games/xbox-achievements';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import {
   useUserGame,
@@ -125,7 +126,7 @@ function MoveToLibraryDialog({
   const [detail, setDetail] = React.useState<PlatformDetail>({
     ownershipStatus: OwnershipStatus.OWNED,
     acquiredDate: '',
-    hoursPlayed: 0,
+    hoursPlayed: undefined,
   });
   const [error, setError] = React.useState<string | null>(null);
 
@@ -142,7 +143,7 @@ function MoveToLibraryDialog({
       platform: s.platform,
       storefront: s.storefront,
       ownershipStatus: detail.ownershipStatus,
-      hoursPlayed: detail.hoursPlayed > 0 ? detail.hoursPlayed : undefined,
+      hoursPlayed: detail.hoursPlayed,
       acquiredDate: detail.acquiredDate !== '' ? detail.acquiredDate : undefined,
     }));
 
@@ -272,15 +273,15 @@ export function GameDetailPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header — labels collapse to icons below sm: so the row never overflows on mobile */}
+      {/* Header — labels collapse to icons below lg: to leave room for the sidebar on tablets */}
       <div className="flex items-center justify-between gap-2">
         <Button
           variant="outline"
           aria-label={`Back to ${gameReturn.label}`}
           onClick={() => navigateToGameReturn(navigate)}
         >
-          <ArrowLeft className="h-4 w-4 sm:mr-2" />
-          <span className="hidden sm:inline">Back to {gameReturn.label}</span>
+          <ArrowLeft className="h-4 w-4 lg:mr-2" />
+          <span className="hidden lg:inline">Back to {gameReturn.label}</span>
         </Button>
         <div className="flex items-center gap-2">
           <Button
@@ -288,22 +289,22 @@ export function GameDetailPage() {
             aria-label="Add to pool"
             onClick={() => setShowPoolDialog(true)}
           >
-            <ListPlus className="h-4 w-4 sm:mr-2" />
-            <span className="hidden sm:inline">Add to pool</span>
+            <ListPlus className="h-4 w-4 lg:mr-2" />
+            <span className="hidden lg:inline">Add to pool</span>
           </Button>
           <Button
             variant="outline"
             aria-label="Edit"
             onClick={() => navigate({ to: '/games/$id/edit', params: { id: gameId } })}
           >
-            <Edit className="h-4 w-4 sm:mr-2" />
-            <span className="hidden sm:inline">Edit</span>
+            <Edit className="h-4 w-4 lg:mr-2" />
+            <span className="hidden lg:inline">Edit</span>
           </Button>
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button variant="destructive" aria-label="Remove">
-                <Trash2 className="h-4 w-4 sm:mr-2" />
-                <span className="hidden sm:inline">Remove</span>
+                <Trash2 className="h-4 w-4 lg:mr-2" />
+                <span className="hidden lg:inline">Remove</span>
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
@@ -610,6 +611,18 @@ export function GameDetailPage() {
             platform={platform.platform_details?.display_name || platform.platform}
           />
         ))}
+      {game.platforms
+        .filter(
+          (platform) => platform.storefront === 'microsoft-store' && platform.external_game_id,
+        )
+        .map((platform) => (
+          <XboxAchievements
+            key={platform.id}
+            gameId={game.id}
+            platformId={platform.id}
+            platform={platform.platform_details?.display_name || platform.platform}
+          />
+        ))}
       {/* Personal Information Card */}
       <Card>
         <CardHeader>
@@ -644,6 +657,16 @@ export function GameDetailPage() {
                       <PlatformPlaytime
                         platform={platform}
                         onRestore={() => restorePlaytime(platform.id)}
+                        onSaveManual={async (hoursPlayed) => {
+                          await updatePlatform.mutateAsync(
+                            {
+                              userGameId: gameId,
+                              platformAssociationId: platform.id,
+                              data: { hoursPlayed },
+                            },
+                            { onError: () => toast.error('Could not save manual playtime') },
+                          );
+                        }}
                         formatDateTime={formatDateTime}
                         disabled={updatePlatform.isPending}
                       />

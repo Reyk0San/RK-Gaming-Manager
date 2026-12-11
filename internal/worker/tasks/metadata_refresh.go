@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -272,21 +273,36 @@ func (w *MetadataRefreshItemWorker) Work(ctx context.Context, job *river.Job[Met
 // job_items tracking on top) and the fire-and-forget MetadataFetchWorker. The
 // caller must verify IGDB is configured before calling.
 func fetchAndStoreMetadata(ctx context.Context, db *bun.DB, igdbClient *igdbsvc.Client, storagePath string, gameID int32) error {
-	// Load the current games row; cover_art_url drives the cover re-download decision.
-	var game struct {
-		ID          int32   `bun:"id"`
-		Title       string  `bun:"title"`
-		CoverArtUrl *string `bun:"cover_art_url"`
-	}
-	if err := db.NewRaw(
-		`SELECT id, title, cover_art_url FROM games WHERE id = ?`, gameID,
-	).Scan(ctx, &game); err != nil {
+	// Read the cover before talking to IGDB. Provider calls and cover downloads
+	// run outside the single catalog UPDATE.
+	var currentCover *string
+	if err := db.NewRaw(`SELECT cover_art_url FROM games WHERE id = ?`, gameID).Scan(ctx, &currentCover); err != nil {
 		return fmt.Errorf("load game: %w", err)
 	}
 
 	md, err := igdbClient.FetchFullMetadata(ctx, int(gameID))
 	if err != nil {
 		return err
+	}
+
+	if md.IgdbID != int(gameID) || strings.TrimSpace(md.Title) == "" {
+		return fmt.Errorf("IGDB returned invalid metadata for game %d", gameID)
+	}
+
+	// A successful local download can replace an older cover. A missing or
+	// failed download keeps the current cover and otherwise uses IGDB's URL.
+	var localCover *string
+	if md.CoverImageID != "" {
+		expected := "/static/cover_art/" + md.CoverImageID + ".jpg"
+		if currentCover == nil || *currentCover != expected {
+			path, err := igdbClient.DownloadCoverArt(ctx, md.CoverImageID, storagePath)
+			if err != nil {
+				slog.WarnContext(ctx, "metadata fetch: cover art download failed",
+					"game_id", gameID, logging.KeyErr, err, logging.Cat(logging.CategoryExternalAPI))
+			} else if path != "" {
+				localCover = &path
+			}
+		}
 	}
 
 	var releaseDate *time.Time
@@ -301,12 +317,7 @@ func fetchAndStoreMetadata(ctx context.Context, db *bun.DB, igdbClient *igdbsvc.
 		igdbSlug = &md.IgdbSlug
 	}
 
-	var igdbPlatformIds *string
-	if len(md.PlatformIDs) > 0 {
-		b, _ := json.Marshal(md.PlatformIDs) //nolint:errcheck // marshaling a fixed slice cannot fail
-		s := string(b)
-		igdbPlatformIds = &s
-	}
+	igdbPlatformIds := igdbsvc.EncodePlatformIDs(md.PlatformIDs)
 
 	var igdbPlatformNames *string
 	if len(md.PlatformNames) > 0 {
@@ -318,65 +329,57 @@ func fetchAndStoreMetadata(ctx context.Context, db *bun.DB, igdbClient *igdbsvc.
 	if _, err := db.NewRaw(
 		`UPDATE games SET
 			title = ?,
-			description = ?,
-			genre = ?,
-			developer = ?,
-			publisher = ?,
-			release_date = ?,
-			rating_average = ?,
-			rating_count = ?,
-			howlongtobeat_main = ?,
-			howlongtobeat_extra = ?,
-			howlongtobeat_completionist = ?,
-			igdb_slug = ?,
-			igdb_platform_ids = ?,
-			igdb_platform_names = ?,
-			game_modes = ?,
-			themes = ?,
-			player_perspectives = ?,
+			description = COALESCE(?, description),
+			genre = COALESCE(?, genre),
+			developer = COALESCE(?, developer),
+			publisher = COALESCE(?, publisher),
+			release_date = COALESCE(?, release_date),
+			rating_average = COALESCE(?, rating_average),
+			rating_count = COALESCE(?, rating_count),
+			howlongtobeat_main = COALESCE(?, howlongtobeat_main),
+			howlongtobeat_extra = COALESCE(?, howlongtobeat_extra),
+			howlongtobeat_completionist = COALESCE(?, howlongtobeat_completionist),
+			igdb_slug = COALESCE(?, igdb_slug),
+			igdb_platform_ids = COALESCE(?, igdb_platform_ids),
+			igdb_platform_names = COALESCE(?, igdb_platform_names),
+			game_modes = COALESCE(?, game_modes),
+			themes = COALESCE(?, themes),
+			player_perspectives = COALESCE(?, player_perspectives),
+			cover_art_url = COALESCE(?, NULLIF(cover_art_url, ''), ?),
 			last_updated = now()
 		WHERE id = ?`,
 		md.Title,
-		md.Description,
-		md.Genre,
-		md.Developer,
-		md.Publisher,
+		metadataText(md.Description),
+		metadataText(md.Genre),
+		metadataText(md.Developer),
+		metadataText(md.Publisher),
 		releaseDate,
 		md.RatingAverage,
 		md.RatingCount,
 		md.HowlongtobeatMain,
 		md.HowlongtobeatExtra,
 		md.HowlongtobeatCompletionist,
-		igdbSlug,
+		metadataText(igdbSlug),
 		igdbPlatformIds,
 		igdbPlatformNames,
-		md.GameModes,
-		md.Themes,
-		md.PlayerPerspectives,
+		metadataText(md.GameModes),
+		metadataText(md.Themes),
+		metadataText(md.PlayerPerspectives),
+		localCover,
+		md.CoverArtURL,
 		gameID,
 	).Exec(ctx); err != nil {
 		return fmt.Errorf("update games: %w", err)
 	}
 
-	// Cover art (non-fatal).
-	if md.CoverImageID != "" {
-		expectedURLPath := "/static/cover_art/" + md.CoverImageID + ".jpg"
-		if game.CoverArtUrl == nil || *game.CoverArtUrl != expectedURLPath {
-			coverURLPath, err := igdbClient.DownloadCoverArt(ctx, md.CoverImageID, storagePath)
-			if err != nil {
-				slog.WarnContext(ctx, "metadata fetch: cover art download failed",
-					"game_id", game.ID, "image_id", md.CoverImageID, logging.KeyErr, err, logging.Cat(logging.CategoryExternalAPI))
-			} else if coverURLPath != "" {
-				if _, err := db.NewRaw(
-					`UPDATE games SET cover_art_url = ? WHERE id = ?`, coverURLPath, game.ID,
-				).Exec(ctx); err != nil {
-					slog.WarnContext(ctx, "metadata fetch: update cover_art_url failed", logging.KeyErr, err, "game_id", game.ID, logging.Cat(logging.CategoryDB))
-				}
-			}
-		}
-	}
-
 	return nil
+}
+
+func metadataText(value *string) *string {
+	if value == nil || strings.TrimSpace(*value) == "" {
+		return nil
+	}
+	return value
 }
 
 func metaRefreshCheckJobCompletion(ctx context.Context, db *bun.DB, jobID string) {

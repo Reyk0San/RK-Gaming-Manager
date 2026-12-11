@@ -2,6 +2,8 @@ package igdb
 
 // GameMetadata is the internal representation of an IGDB game result.
 type GameMetadata struct {
+	AlternativeNames           []string
+	GameType                   string
 	IgdbID                     int
 	IgdbSlug                   string
 	Title                      string
@@ -33,20 +35,28 @@ type twitchTokenResponse struct {
 
 // igdbGameResponse represents a single game from the IGDB API.
 type igdbGameResponse struct {
-	ID                 int             `json:"id"`
-	Name               string          `json:"name"`
-	Slug               string          `json:"slug"`
-	Summary            *string         `json:"summary"`
-	FirstReleaseDate   *int64          `json:"first_release_date"`
-	Cover              *igdbCover      `json:"cover"`
-	Genres             []igdbNamedItem `json:"genres"`
-	InvolvedCompanies  []igdbCompany   `json:"involved_companies"`
-	Platforms          []igdbPlatform  `json:"platforms"`
-	TotalRating        *float64        `json:"total_rating"`
-	TotalRatingCount   *int32          `json:"total_rating_count"`
-	GameModes          []igdbNamedItem `json:"game_modes"`
-	Themes             []igdbNamedItem `json:"themes"`
-	PlayerPerspectives []igdbNamedItem `json:"player_perspectives"`
+	Websites           []igdbExternalLink    `json:"websites"`
+	ExternalGames      []igdbExternalLink    `json:"external_games"`
+	AlternativeNames   []igdbNamedItem       `json:"alternative_names"`
+	GameType           struct{ Type string } `json:"game_type"`
+	ID                 int                   `json:"id"`
+	Name               string                `json:"name"`
+	Slug               string                `json:"slug"`
+	Summary            *string               `json:"summary"`
+	FirstReleaseDate   *int64                `json:"first_release_date"`
+	Cover              *igdbCover            `json:"cover"`
+	Genres             []igdbNamedItem       `json:"genres"`
+	InvolvedCompanies  []igdbCompany         `json:"involved_companies"`
+	Platforms          []igdbPlatform        `json:"platforms"`
+	TotalRating        *float64              `json:"total_rating"`
+	TotalRatingCount   *int32                `json:"total_rating_count"`
+	GameModes          []igdbNamedItem       `json:"game_modes"`
+	Themes             []igdbNamedItem       `json:"themes"`
+	PlayerPerspectives []igdbNamedItem       `json:"player_perspectives"`
+}
+
+type igdbExternalLink struct {
+	URL string `json:"url"`
 }
 
 type igdbCover struct {

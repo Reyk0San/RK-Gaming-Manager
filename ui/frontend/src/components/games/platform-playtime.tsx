@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { formatHoursPlayed } from '@/lib/game-utils';
 import type { UserGamePlatform } from '@/types';
@@ -5,6 +7,7 @@ import type { UserGamePlatform } from '@/types';
 interface PlatformPlaytimeProps {
   platform: UserGamePlatform;
   onRestore: () => void;
+  onSaveManual?: (hours: number) => Promise<void>;
   formatDateTime: (value: string) => string;
   disabled?: boolean;
 }
@@ -13,19 +16,27 @@ interface PlatformPlaytimeProps {
 export function PlatformPlaytime({
   platform,
   onRestore,
+  onSaveManual,
   formatDateTime,
   disabled,
 }: PlatformPlaytimeProps) {
+  const [draft, setDraft] = useState<string | null>(null);
   const manual = platform.playtime?.manual_hours;
   const observed = platform.playtime?.observed_hours;
   const observedAt = platform.playtime?.observed_at;
   const isPlayStation = platform.storefront === 'playstation-store';
-  const source = isPlayStation
-    ? 'PlayStation Network'
-    : (platform.storefront_details?.display_name ??
-      (platform.storefront === 'steam' ? 'Steam' : platform.storefront));
+  const source =
+    platform.storefront === 'microsoft-store'
+      ? 'Xbox Network'
+      : isPlayStation
+        ? 'PlayStation Network'
+        : (platform.storefront_details?.display_name ??
+          (platform.storefront === 'steam' ? 'Steam' : platform.storefront));
   const unknown =
-    isPlayStation && manual == null && observed == null && platform.hours_played === 0;
+    (isPlayStation || platform.storefront === 'microsoft-store') &&
+    manual == null &&
+    observed == null &&
+    platform.hours_played === 0;
 
   return (
     <div className="space-y-2 text-sm">
@@ -61,7 +72,56 @@ export function PlatformPlaytime({
           </div>
         )}
       </dl>
-      {manual != null && (
+      {onSaveManual &&
+        (draft === null ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => setDraft(String(manual ?? observed ?? ''))}
+          >
+            Edit playtime
+          </Button>
+        ) : (
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const hours = Number(draft);
+              if (draft.trim() === '' || !Number.isFinite(hours) || hours < 0) return;
+              try {
+                await onSaveManual(hours);
+                setDraft(null);
+              } catch {
+                /* The mutation displays the error and the draft stays editable. */
+              }
+            }}
+          >
+            <Input
+              className="w-24"
+              aria-label="Manual hours"
+              type="number"
+              min="0"
+              step="any"
+              required
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <Button type="submit" disabled={disabled || draft === ''}>
+              Save playtime
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => setDraft(null)}
+            >
+              Cancel
+            </Button>
+          </form>
+        ))}
+      {manual != null && draft === null && (
         <Button
           type="button"
           variant="outline"

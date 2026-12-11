@@ -91,6 +91,11 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 		accountValue = ", ?"
 		accountUpdate = ", source_account_id=EXCLUDED.source_account_id"
 		hoursExpr = "CASE WHEN progress_observations.source_account_id IS NOT DISTINCT FROM EXCLUDED.source_account_id THEN GREATEST(EXCLUDED.hours_played, progress_observations.hours_played) ELSE EXCLUDED.hours_played END"
+		if in.Storefront != nil && *in.Storefront == "microsoft-store" {
+			// The Xbox title snapshot already distinguishes a valid zero from a
+			// missing statistic. Project the latest validated measurement.
+			hoursExpr = "CASE WHEN progress_observations.source_account_id IS NOT DISTINCT FROM EXCLUDED.source_account_id THEN COALESCE(EXCLUDED.hours_played, progress_observations.hours_played) ELSE EXCLUDED.hours_played END"
+		}
 	}
 	timestamp := "updated_at"
 	if in.SyncFromSource {
@@ -101,8 +106,17 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 		observedAt = in.ObservedAt.UTC()
 	}
 	guard := ""
+	xboxProjection := in.SyncFromSource && in.Storefront != nil && *in.Storefront == "microsoft-store" && in.SourceAccountID != nil
 	if in.SyncFromSource {
 		guard = " WHERE EXCLUDED.observed_at >= progress_observations.observed_at"
+	}
+	if xboxProjection {
+		// The account-scoped caller locks the current connection and reads the
+		// authoritative title snapshot. This also repairs timestamps written by E.2.
+		guard = ""
+		accountColumn += ", projected_at"
+		accountValue += ", now()"
+		accountUpdate += ", projected_at=EXCLUDED.projected_at"
 	}
 	unlockedExpr := fmt.Sprintf("COALESCE(EXCLUDED.achievements_unlocked, %s.achievements_unlocked)", table)
 	totalExpr := fmt.Sprintf("COALESCE(EXCLUDED.achievements_total, %s.achievements_total)", table)
@@ -192,4 +206,28 @@ func validateProgress(in PlatformInput) error {
 		}
 	}
 	return nil
+}
+
+// ObserveLinkedTitle publishes one shared measurement only if the user has
+// linked the external title to exactly one platform. Overrides retain precedence.
+func ObserveLinkedTitle(ctx context.Context, tx bun.Tx, user, external, account string, hours *float64, earned, total *int, collectedAt *time.Time) error {
+	if collectedAt == nil {
+		return nil
+	}
+	var rows []struct {
+		ID             string
+		SyncFromSource bool
+	}
+	if err := tx.NewRaw(`SELECT p.id,p.sync_from_source FROM user_game_platforms p JOIN user_games g ON g.id=p.user_game_id
+ WHERE g.user_id=? AND p.external_game_id=? AND p.storefront='microsoft-store' ORDER BY g.id,p.id FOR UPDATE OF g,p`, user, external).Scan(ctx, &rows); err != nil {
+		return err
+	}
+	if len(rows) != 1 || !rows[0].SyncFromSource {
+		return nil
+	}
+	if err := preserveUntrackedProgress(ctx, tx, rows[0].ID); err != nil {
+		return err
+	}
+	storefront := "microsoft-store"
+	return writeProgress(ctx, tx, rows[0].ID, PlatformInput{Storefront: &storefront, SyncFromSource: true, SourceAccountID: &account, ExternalGameID: &external, ObservedAt: collectedAt, HoursPlayed: hours, AchievementsUnlocked: earned, AchievementsTotal: total}, false)
 }

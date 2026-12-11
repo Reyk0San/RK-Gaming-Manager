@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -23,7 +23,7 @@ export interface PlatformDetail {
   ownershipStatus: OwnershipStatus;
   /** Date in `YYYY-MM-DD` form (empty string when unset). */
   acquiredDate: string;
-  hoursPlayed: number;
+  hoursPlayed?: number;
 }
 
 export interface PlatformDetailFieldsProps {
@@ -31,7 +31,7 @@ export interface PlatformDetailFieldsProps {
   label: string;
   value: PlatformDetail;
   onChange: (next: PlatformDetail) => void;
-  onHoursChange?: (hours: number) => void;
+  onHoursChange?: (hours: number | undefined) => void;
   disabled?: boolean;
   children?: ReactNode;
 }
@@ -48,6 +48,7 @@ export function PlatformDetailFields({
   disabled = false,
   children,
 }: PlatformDetailFieldsProps) {
+  const [editingEmpty, setEditingEmpty] = useState(false);
   return (
     <div className="p-4 rounded-lg border bg-muted/30">
       <div className="font-medium mb-3">{label}</div>
@@ -93,11 +94,16 @@ export function PlatformDetailFields({
               aria-label={`Hours played on ${label}`}
               type="number"
               min="0"
-              step="0.5"
+              step="any"
               className="h-9 w-24"
-              value={value.hoursPlayed}
+              value={editingEmpty ? '' : (value.hoursPlayed ?? '')}
+              onBlur={() => setEditingEmpty(false)}
               onChange={(e) => {
-                const hoursPlayed = parseFloat(e.target.value) || 0;
+                const empty = e.target.value === '';
+                const hoursPlayed = empty ? undefined : e.target.valueAsNumber;
+                if (hoursPlayed !== undefined && (!Number.isFinite(hoursPlayed) || hoursPlayed < 0))
+                  return;
+                setEditingEmpty(empty);
                 if (onHoursChange) {
                   onHoursChange(hoursPlayed);
                 } else {
