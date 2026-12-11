@@ -450,7 +450,7 @@ New complete snapshots retain Xbox's pagination order. Earlier snapshots retain 
 
 Game Gamerscore is calculated only from complete observations. Unlocked and total scores are nullable independently because a reward can be absent. Zero earned with zero unlocked is valid. Older snapshots can contain an ambiguous zero produced when the provider reward was absent. The collection view treats such legacy per-achievement zeros as unknown until an explicit zero is captured by a newer sync. Profile Gamerscore is separate.
 
-The read API redacts locked secret names, descriptions, images, dates and rarity before filtering or returning them. Only an observed public Gamerscore reward may appear on a locked secret. Unlocked secret achievements retain their badge and available details. Icon URLs are revalidated with the E.3.2 rules. Grid and List share lazy-loaded icons with stable dimensions and a trophy fallback. The numeric rarity sort appears only when the snapshot has visible measured rarity. Preferences are stored separately for Xbox.
+The read API redacts locked secret names, descriptions, images, dates and rarity before filtering or returning them. Only an observed public Gamerscore reward may appear on a locked secret. Unlocked secret achievements retain their badge and available details. Icon URLs are revalidated with the E.3.2 rules. Grid and List share lazy-loaded icons with stable dimensions and a trophy fallback. The numeric rarity sort appears only when the snapshot has visible measured rarity. Preferences are stored separately for Xbox. Pagination keeps keyboard focus during page loads. The game header uses icon-only actions at tablet widths to fit alongside the sidebar.
 
 ### Sanctuary test build, qualification and rollback
 
