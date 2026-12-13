@@ -94,9 +94,15 @@ type UserGame struct {
 }
 
 type UserGamePlatform struct {
-	PlayStationObservationHidden bool `bun:"playstation_observation_hidden,scanonly" json:"-"`
-	OwnershipManual              bool `bun:"ownership_manual" json:"-"`
-	bun.BaseModel                `bun:"table:user_game_platforms"`
+	ObservationHidden    bool       `bun:"observation_hidden,scanonly" json:"-"`
+	XboxObservedHours    *float64   `bun:"xbox_observed_hours,scanonly" json:"-"`
+	XboxPlaytimeAt       *time.Time `bun:"xbox_playtime_at,scanonly" json:"-"`
+	XboxMinutesStatus    *string    `bun:"xbox_minutes_status,scanonly" json:"-"`
+	XboxObservedUnlocked *int       `bun:"xbox_observed_unlocked,scanonly" json:"-"`
+	XboxObservedTotal    *int       `bun:"xbox_observed_total,scanonly" json:"-"`
+	XboxAchievementsAt   *time.Time `bun:"xbox_achievements_at,scanonly" json:"-"`
+	OwnershipManual      bool       `bun:"ownership_manual" json:"-"`
+	bun.BaseModel        `bun:"table:user_game_platforms"`
 
 	ID                   string     `bun:"id,pk"                        json:"id"`
 	UserGameID           string     `bun:"user_game_id,notnull"         json:"user_game_id"`
@@ -302,9 +308,10 @@ type ProgressManualOverride struct {
 }
 type ProgressObservation struct {
 	bun.BaseModel        `bun:"table:progress_observations"`
-	UserGamePlatformID   string    `bun:"user_game_platform_id,pk" json:"-"`
-	HoursPlayed          *float64  `bun:"hours_played" json:"hours_played"`
-	AchievementsUnlocked *int      `bun:"achievements_unlocked" json:"achievements_unlocked"`
-	AchievementsTotal    *int      `bun:"achievements_total" json:"achievements_total"`
-	ObservedAt           time.Time `bun:"observed_at" json:"observed_at"`
+	UserGamePlatformID   string     `bun:"user_game_platform_id,pk" json:"-"`
+	HoursPlayed          *float64   `bun:"hours_played" json:"hours_played"`
+	AchievementsUnlocked *int       `bun:"achievements_unlocked" json:"achievements_unlocked"`
+	AchievementsTotal    *int       `bun:"achievements_total" json:"achievements_total"`
+	ObservedAt           time.Time  `bun:"observed_at" json:"observed_at"`
+	ProjectedAt          *time.Time `bun:"projected_at" json:"-"`
 }

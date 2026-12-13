@@ -16,6 +16,7 @@ interface DisconnectDialogProps {
   /** Service name shown in the confirmation title, e.g. "Steam". */
   serviceLabel: string;
   isDisconnecting: boolean;
+  description?: string;
   onDisconnect: () => void;
 }
 
@@ -24,6 +25,7 @@ export function DisconnectDialog({
   serviceLabel,
   isDisconnecting,
   onDisconnect,
+  description = 'Your sync settings will be preserved but syncing will stop until you reconnect.',
 }: DisconnectDialogProps) {
   return (
     <AlertDialog>
@@ -42,9 +44,7 @@ export function DisconnectDialog({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Disconnect {serviceLabel}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Your sync settings will be preserved but syncing will stop until you reconnect.
-          </AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>

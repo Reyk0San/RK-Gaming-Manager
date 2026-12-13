@@ -18,6 +18,7 @@ import { useDateFormat } from '@/hooks/use-date-format';
 import { cn } from '@/lib/utils';
 import { AchievementEntry } from './achievement-entry';
 import { AchievementSummary } from './achievement-summary';
+import { XboxAchievementSummary } from './xbox-summary';
 import type {
   AchievementChoice,
   AchievementPage,
@@ -45,19 +46,23 @@ interface DisplayPreferences {
   sort: AchievementSort;
 }
 
-function readPreferences(key: string, trophies: boolean): DisplayPreferences {
-  const defaults: DisplayPreferences = { open: true, layout: 'grid', sort: 'name' };
+function readPreferences(key: string, trophies: boolean, xbox: boolean): DisplayPreferences {
+  const defaults: DisplayPreferences = {
+    open: true,
+    layout: 'grid',
+    sort: xbox ? 'provider' : 'name',
+  };
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
     return {
       open: saved?.open !== false,
       layout: saved?.layout === 'list' ? 'list' : 'grid',
-      sort:
-        saved?.sort === 'date' ||
-        saved?.sort === 'status' ||
-        (trophies && saved?.sort === 'category')
-          ? saved.sort
-          : 'name',
+      sort: (xbox
+        ? ['provider', 'name', 'date', 'gamerscore', 'rarity']
+        : ['name', 'date', 'status', ...(trophies ? ['category'] : [])]
+      ).includes(saved?.sort)
+        ? saved.sort
+        : defaults.sort,
     };
   } catch {
     return defaults;
@@ -68,6 +73,7 @@ interface AchievementPanelProps {
   source: string;
   platform?: string;
   trophies?: boolean;
+  xbox?: boolean;
   queryKey: readonly string[];
   loadPage: (query: AchievementQuery, signal: AbortSignal) => Promise<AchievementPage>;
 }
@@ -103,16 +109,19 @@ export function AchievementPanel({
   source,
   platform,
   trophies = false,
+  xbox = false,
   queryKey,
   loadPage,
 }: AchievementPanelProps) {
   const headingId = useId();
   const { formatDate, formatDateTime } = useDateFormat();
-  const preferenceKey = trophies ? `${PREFERENCES_KEY}:${source}` : PREFERENCES_KEY;
+  const preferenceKey = trophies || xbox ? `${PREFERENCES_KEY}:${source}` : PREFERENCES_KEY;
   const heading = trophies ? 'Trophies' : 'Achievements';
   const noun = heading.toLowerCase();
   const providerPlatform = (value?: string) => value || platform;
-  const [preferences, setPreferences] = useState(() => readPreferences(preferenceKey, trophies));
+  const [preferences, setPreferences] = useState(() =>
+    readPreferences(preferenceKey, trophies, xbox),
+  );
   const [set, setSet] = useState('');
   const [group, setGroup] = useState('');
   const [category, setCategory] = useState('');
@@ -185,6 +194,7 @@ export function AchievementPanel({
             <CardContent className="space-y-4 px-4 pt-4 sm:px-6">
               {data?.unlocked != null && data.total != null && (
                 <AchievementSummary
+                  xbox={xbox}
                   unlocked={data.unlocked}
                   total={data.total}
                   syncedAt={data.syncedAt}
@@ -192,6 +202,9 @@ export function AchievementPanel({
                   officialPercent={data.officialPercent}
                   formatDateTime={formatDateTime}
                 />
+              )}
+              {data?.xbox && (
+                <XboxAchievementSummary details={data.xbox} formatDateTime={formatDateTime} />
               )}
               {(hasProgress || isPending || isError) && (
                 <div className="space-y-3">
@@ -206,6 +219,7 @@ export function AchievementPanel({
                         aria-label={`Search ${noun}`}
                         placeholder={`Search ${noun}`}
                         className="h-11 pl-9 text-base sm:text-sm"
+                        maxLength={xbox ? 100 : undefined}
                         value={search}
                         onChange={(event) => {
                           setSearch(event.target.value);
@@ -216,18 +230,29 @@ export function AchievementPanel({
                     <select
                       aria-label={`Sort ${noun}`}
                       className="h-11 min-w-0 rounded-md border border-input bg-background px-3 text-base shadow-xs focus-visible:outline-2 focus-visible:outline-ring sm:text-sm"
-                      value={preferences.sort}
+                      value={
+                        xbox && preferences.sort === 'rarity' && !data?.xbox?.hasRarity
+                          ? 'provider'
+                          : preferences.sort
+                      }
                       onChange={(event) => {
                         updatePreferences({ sort: event.target.value as AchievementSort });
                         setOffset(0);
                       }}
                     >
                       {trophies && <option value="category">Category (platinum first)</option>}
-                      {sorts.map(({ value, label }) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
+                      {xbox && <option value="provider">Snapshot order</option>}
+                      {xbox && <option value="gamerscore">Gamerscore (highest first)</option>}
+                      {xbox && data?.xbox?.hasRarity && (
+                        <option value="rarity">Rarity (rarest first)</option>
+                      )}
+                      {sorts
+                        .filter(({ value }) => !xbox || value !== 'status')
+                        .map(({ value, label }) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
                     </select>
                   </div>
                   {trophies && data && (
@@ -286,7 +311,10 @@ export function AchievementPanel({
                       aria-label="Achievement status"
                       className="flex flex-wrap gap-1"
                     >
-                      {statuses.map(({ value, label }) => (
+                      {(xbox
+                        ? [...statuses, { value: 'secret' as const, label: 'Secret' }]
+                        : statuses
+                      ).map(({ value, label }) => (
                         <Button
                           key={value}
                           type="button"
@@ -402,9 +430,12 @@ export function AchievementPanel({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="min-h-11"
-                      disabled={offset === 0 || loading}
-                      onClick={() => setOffset((value) => Math.max(0, value - PAGE_SIZE))}
+                      className="min-h-11 aria-disabled:opacity-50"
+                      aria-disabled={offset === 0 || loading}
+                      onClick={() => {
+                        if (offset > 0 && !loading)
+                          setOffset((value) => Math.max(0, value - PAGE_SIZE));
+                      }}
                     >
                       <ChevronLeft aria-hidden="true" /> Previous
                     </Button>
@@ -412,9 +443,11 @@ export function AchievementPanel({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="min-h-11"
-                      disabled={!data.hasMore || loading}
-                      onClick={() => setOffset((value) => value + PAGE_SIZE)}
+                      className="min-h-11 aria-disabled:opacity-50"
+                      aria-disabled={!data.hasMore || loading}
+                      onClick={() => {
+                        if (data.hasMore && !loading) setOffset((value) => value + PAGE_SIZE);
+                      }}
                     >
                       Next <ChevronRight aria-hidden="true" />
                     </Button>

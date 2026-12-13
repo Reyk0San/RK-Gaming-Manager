@@ -1,6 +1,9 @@
 package usergame
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type AcquireMode int
 
@@ -126,9 +129,24 @@ type ProgressMetrics struct {
 	AchievementsTotal    *int     `json:"achievements_total"`
 }
 type ProgressState struct {
-	Manual              ProgressMetrics `json:"manual"`
-	Observed            ProgressMetrics `json:"observed"`
-	ObservedAt          *time.Time
-	SourceAccountID     *string
-	SourceCredentialTag *string `json:"observed_at,omitempty"`
+	Manual     ProgressMetrics `json:"manual"`
+	Observed   ProgressMetrics `json:"observed"`
+	ObservedAt *time.Time      `json:"observed_at,omitempty"`
+}
+
+// UnmarshalJSON also accepts the timestamp spelling emitted by v2.1 exports.
+func (s *ProgressState) UnmarshalJSON(data []byte) error {
+	type plain ProgressState
+	var v struct {
+		plain
+		LegacyAt *time.Time `json:"ObservedAt"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*s = ProgressState(v.plain)
+	if s.ObservedAt == nil {
+		s.ObservedAt = v.LegacyAt
+	}
+	return nil
 }

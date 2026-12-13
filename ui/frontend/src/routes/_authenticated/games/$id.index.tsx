@@ -3,6 +3,8 @@ import { toast } from 'sonner';
 import { PlatformPlaytime } from '@/components/games/platform-playtime';
 import { SteamAchievements } from '@/components/games/steam-achievements';
 import { PlayStationTrophies } from '@/components/games/playstation-trophies';
+import { XboxAchievements } from '@/components/games/xbox-achievements';
+import { XboxStatusSuggestion } from '@/components/games/xbox-status-suggestion';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import {
   useUserGame,
@@ -51,12 +53,12 @@ import { StorefrontLabel } from '@/components/storefront-link';
 import { PlatformIcon } from '@/components/ui/platform-icon';
 import {
   formatIgdbRating,
-  formatHoursPlayed,
+  formatCollectionPlaytime,
   formatTtb,
   formatPlatformLabel,
   resolveImageUrl,
 } from '@/lib/game-utils';
-import { statusLabels } from '@/lib/play-status';
+import { statusLabels, xboxProgressReason } from '@/lib/play-status';
 import {
   OwnershipStatus,
   type PlayStatus,
@@ -125,7 +127,7 @@ function MoveToLibraryDialog({
   const [detail, setDetail] = React.useState<PlatformDetail>({
     ownershipStatus: OwnershipStatus.OWNED,
     acquiredDate: '',
-    hoursPlayed: 0,
+    hoursPlayed: undefined,
   });
   const [error, setError] = React.useState<string | null>(null);
 
@@ -142,7 +144,7 @@ function MoveToLibraryDialog({
       platform: s.platform,
       storefront: s.storefront,
       ownershipStatus: detail.ownershipStatus,
-      hoursPlayed: detail.hoursPlayed > 0 ? detail.hoursPlayed : undefined,
+      hoursPlayed: detail.hoursPlayed,
       acquiredDate: detail.acquiredDate !== '' ? detail.acquiredDate : undefined,
     }));
 
@@ -269,18 +271,19 @@ export function GameDetailPage() {
   }
 
   const dealLinks = buildDealLinks(game.game.title, settings?.dealRegion ?? 'us');
+  const progressReason = xboxProgressReason(game);
 
   return (
     <div className="space-y-6">
-      {/* Header — labels collapse to icons below sm: so the row never overflows on mobile */}
+      {/* Header — labels collapse to icons below lg: to leave room for the sidebar on tablets */}
       <div className="flex items-center justify-between gap-2">
         <Button
           variant="outline"
           aria-label={`Back to ${gameReturn.label}`}
           onClick={() => navigateToGameReturn(navigate)}
         >
-          <ArrowLeft className="h-4 w-4 sm:mr-2" />
-          <span className="hidden sm:inline">Back to {gameReturn.label}</span>
+          <ArrowLeft className="h-4 w-4 lg:mr-2" />
+          <span className="hidden lg:inline">Back to {gameReturn.label}</span>
         </Button>
         <div className="flex items-center gap-2">
           <Button
@@ -288,22 +291,22 @@ export function GameDetailPage() {
             aria-label="Add to pool"
             onClick={() => setShowPoolDialog(true)}
           >
-            <ListPlus className="h-4 w-4 sm:mr-2" />
-            <span className="hidden sm:inline">Add to pool</span>
+            <ListPlus className="h-4 w-4 lg:mr-2" />
+            <span className="hidden lg:inline">Add to pool</span>
           </Button>
           <Button
             variant="outline"
             aria-label="Edit"
             onClick={() => navigate({ to: '/games/$id/edit', params: { id: gameId } })}
           >
-            <Edit className="h-4 w-4 sm:mr-2" />
-            <span className="hidden sm:inline">Edit</span>
+            <Edit className="h-4 w-4 lg:mr-2" />
+            <span className="hidden lg:inline">Edit</span>
           </Button>
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button variant="destructive" aria-label="Remove">
-                <Trash2 className="h-4 w-4 sm:mr-2" />
-                <span className="hidden sm:inline">Remove</span>
+                <Trash2 className="h-4 w-4 lg:mr-2" />
+                <span className="hidden lg:inline">Remove</span>
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
@@ -610,13 +613,25 @@ export function GameDetailPage() {
             platform={platform.platform_details?.display_name || platform.platform}
           />
         ))}
+      {game.platforms
+        .filter(
+          (platform) => platform.storefront === 'microsoft-store' && platform.external_game_id,
+        )
+        .map((platform) => (
+          <XboxAchievements
+            key={platform.id}
+            gameId={game.id}
+            platformId={platform.id}
+            platform={platform.platform_details?.display_name || platform.platform}
+          />
+        ))}
       {/* Personal Information Card */}
       <Card>
         <CardHeader>
           <CardTitle>Your Information</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 gap-4">
             <div className="bg-muted/50 p-4 rounded-lg">
               <dt className="text-sm text-muted-foreground">Status</dt>
               <dd className="mt-1">
@@ -631,19 +646,29 @@ export function GameDetailPage() {
                 <StarRating value={game.personal_rating} readonly size="sm" />
               </dd>
             </div>
-            <div className="bg-muted/50 p-4 rounded-lg">
+            <div className="col-span-2 min-w-0 bg-muted/50 p-4 rounded-lg">
               <dt className="text-sm text-muted-foreground flex items-center gap-1">
                 <Clock className="h-4 w-4" /> Hours Played
               </dt>
-              <dd className="mt-1 font-medium">{formatHoursPlayed(game.hours_played)}</dd>
+              <dd className="mt-1 font-medium">{formatCollectionPlaytime(game)}</dd>
               {game.platforms.length > 0 && (
-                <dd className="mt-3 space-y-3">
+                <dd className="mt-3 grid gap-3 lg:grid-cols-2">
                   {game.platforms.map((platform) => (
                     <div key={platform.id} className="space-y-2 border-t pt-3">
                       <h4 className="text-sm font-medium">{formatPlatformLabel(platform)}</h4>
                       <PlatformPlaytime
                         platform={platform}
                         onRestore={() => restorePlaytime(platform.id)}
+                        onSaveManual={async (hoursPlayed) => {
+                          await updatePlatform.mutateAsync(
+                            {
+                              userGameId: gameId,
+                              platformAssociationId: platform.id,
+                              data: { hoursPlayed },
+                            },
+                            { onError: () => toast.error('Could not save manual playtime') },
+                          );
+                        }}
                         formatDateTime={formatDateTime}
                         disabled={updatePlatform.isPending}
                       />
@@ -653,6 +678,11 @@ export function GameDetailPage() {
               )}
             </div>
           </div>
+          {progressReason && (
+            <div className="mt-4">
+              <XboxStatusSuggestion key={game.id} game={game} reason={progressReason} />
+            </div>
+          )}
 
           {game.tags && game.tags.length > 0 && (
             <div className="mt-4">

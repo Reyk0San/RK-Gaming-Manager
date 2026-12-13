@@ -32,6 +32,9 @@ services:
       DB_HOST: db
       DB_PORT: "5432"
       DB_SSLMODE: disable
+      RK_XBOX_CLIENT_ID: ${RK_XBOX_CLIENT_ID:-}
+      XBOX_SYNC_BATCH_SIZE: ${XBOX_SYNC_BATCH_SIZE:-8}
+      XBOX_SYNC_INTERVAL: ${XBOX_SYNC_INTERVAL:-24h}
       DB_USER: rk
       DB_NAME: rk
       DB_PASSWORD: ${RK_DB_PASSWORD:-}

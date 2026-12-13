@@ -497,3 +497,29 @@ func TestBuildPeriodicJobs_InvalidStaleJobThreshold_DefaultsTo4h(t *testing.T) {
 		t.Fatal("expected non-empty periodic jobs slice")
 	}
 }
+
+func TestCleanupUnreferencedGamesRetainsManualXboxMatch(t *testing.T) {
+	truncateAllTables(t)
+	ctx := context.Background()
+	userID := insertUser(t, ctx, nil)
+	const igdbID = 99903
+	account, external := uuid.NewString(), uuid.NewString()
+	for _, row := range []struct {
+		query string
+		args  []any
+	}{
+		{"INSERT INTO games(id,title) VALUES(?,'Manual Xbox game')", []any{igdbID}},
+		{"INSERT INTO external_games(id,user_id,storefront,external_id,title,resolved_igdb_id) VALUES(?,?,'microsoft-store','fixture','Manual Xbox game',?)", []any{external, userID, igdbID}},
+		{"INSERT INTO xbox_accounts(id,user_id,xuid) VALUES(?,?,'42')", []any{account, userID}},
+		{"INSERT INTO xbox_titles(account_id,title_id,external_game_id,manual_igdb_id,match_level) VALUES(?,'100',?,?,'manual')", []any{account, external, igdbID}},
+	} {
+		if _, err := testDB.NewRaw(row.query, row.args...).Exec(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scheduler.CleanupUnreferencedGames(ctx, testDB)
+	var id int
+	if err := testDB.NewRaw("SELECT resolved_igdb_id FROM external_games WHERE id=?", external).Scan(ctx, &id); err != nil || id != igdbID {
+		t.Fatalf("manual Xbox reference lost: %d %v", id, err)
+	}
+}

@@ -56,11 +56,14 @@ interface UserGamePlatformApiResponse {
   id: string;
   platform?: string;
   storefront?: string;
+  external_game_id?: string | null;
   platform_details?: PlatformApiResponse;
   storefront_details?: StorefrontApiResponse;
   is_available: boolean;
   hours_played: number | null;
   playtime?: UserGamePlatform['playtime'];
+  achievement_progress?: UserGamePlatform['achievement_progress'];
+  sync_from_source?: boolean;
   achievements_unlocked?: number | null;
   achievements_total?: number | null;
   ownership_status: OwnershipStatus;
@@ -77,6 +80,7 @@ interface UserGameApiResponse {
   play_status: PlayStatus;
   is_wishlisted: boolean;
   hours_played: number;
+  playtime_total?: UserGame['playtime_total'];
   personal_notes?: string;
   platforms: UserGamePlatformApiResponse[];
   tags?: Tag[];
@@ -164,6 +168,7 @@ export interface UserGameUpdateData {
   personalRating?: number | null;
   isLoved?: boolean;
   playStatus?: PlayStatus;
+  ifUpdatedAt?: string;
   hoursPlayed?: number;
   personalNotes?: string;
 }
@@ -173,8 +178,16 @@ export interface UserGamePlatformData {
   storefront?: string;
   isAvailable?: boolean;
   hoursPlayed?: number;
+  achievementsUnlocked?: number;
+  achievementsTotal?: number;
   ownershipStatus?: OwnershipStatus;
   acquiredDate?: string;
+}
+
+export interface UserGamePlatformUpdateData extends Partial<UserGamePlatformData> {
+  clearHoursOverride?: boolean;
+  clearAchievementsUnlockedOverride?: boolean;
+  clearAchievementsTotalOverride?: boolean;
 }
 
 export interface BulkUpdateData {
@@ -203,7 +216,6 @@ export interface UserGamesListResponse {
 function transformUserGamePlatform(apiPlatform: UserGamePlatformApiResponse): UserGamePlatform {
   return {
     ...apiPlatform,
-    hours_played: apiPlatform.hours_played ?? 0,
     platform_details: apiPlatform.platform_details
       ? transformPlatform(apiPlatform.platform_details)
       : undefined,
@@ -359,6 +371,9 @@ export async function updateUserGame(id: string, data: UserGameUpdateData): Prom
   if (data.playStatus !== undefined) {
     requestBody.play_status = data.playStatus;
   }
+  if (data.ifUpdatedAt !== undefined) {
+    requestBody.if_updated_at = data.ifUpdatedAt;
+  }
   if (data.hoursPlayed !== undefined) {
     requestBody.hours_played = data.hoursPlayed;
   }
@@ -490,6 +505,7 @@ export async function getCollectionStats(): Promise<{
   completionRate: number;
   averageRating: number | null;
   totalHoursPlayed: number;
+  playtimeTotal?: UserGame['playtime_total'];
 }> {
   const response = await api.get<{
     total_games: number;
@@ -501,6 +517,7 @@ export async function getCollectionStats(): Promise<{
     completion_rate: number;
     average_rating: number | null;
     total_hours_played: number;
+    playtime_total?: UserGame['playtime_total'];
   }>('/user-games/stats');
 
   return {
@@ -513,6 +530,7 @@ export async function getCollectionStats(): Promise<{
     completionRate: response.completion_rate,
     averageRating: response.average_rating,
     totalHoursPlayed: response.total_hours_played,
+    playtimeTotal: response.playtime_total,
   };
 }
 
@@ -547,6 +565,8 @@ export async function addPlatformToUserGame(
     storefront: data.storefront,
     is_available: data.isAvailable ?? true,
     hours_played: data.hoursPlayed,
+    achievements_unlocked: data.achievementsUnlocked,
+    achievements_total: data.achievementsTotal,
     ownership_status: data.ownershipStatus,
     acquired_date: data.acquiredDate,
   };
@@ -587,7 +607,7 @@ export async function moveToLibrary(
 export async function updatePlatformAssociation(
   userGameId: string,
   platformAssociationId: string,
-  data: Partial<UserGamePlatformData> & { clearHoursOverride?: boolean },
+  data: UserGamePlatformUpdateData,
 ): Promise<UserGamePlatform> {
   const requestBody = {
     platform: data.platform,
@@ -595,6 +615,10 @@ export async function updatePlatformAssociation(
     is_available: data.isAvailable,
     hours_played: data.hoursPlayed,
     clear_hours_override: data.clearHoursOverride,
+    achievements_unlocked: data.achievementsUnlocked,
+    achievements_total: data.achievementsTotal,
+    clear_achievements_unlocked_override: data.clearAchievementsUnlockedOverride,
+    clear_achievements_total_override: data.clearAchievementsTotalOverride,
     ownership_status: data.ownershipStatus,
     acquired_date: data.acquiredDate,
   };

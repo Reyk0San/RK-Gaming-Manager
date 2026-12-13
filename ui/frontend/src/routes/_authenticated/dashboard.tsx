@@ -5,7 +5,7 @@ import { ProgressStatistics, CurrentlyPlayingSection } from '@/components/dashbo
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
-import { PlayStatus } from '@/types';
+import { PlayStatus, type PlaytimeTotal } from '@/types';
 
 export const Route = createFileRoute('/_authenticated/dashboard')({
   head: () => ({ meta: [{ title: 'Dashboard | Nexorious' }] }),
@@ -107,6 +107,7 @@ function PersonalStats({
     averageRating: number | null;
     totalGames: number;
     totalHoursPlayed: number;
+    playtimeTotal?: PlaytimeTotal;
     completionStats: Record<PlayStatus, number>;
   };
 }) {
@@ -133,7 +134,10 @@ function PersonalStats({
         <div className="flex items-center justify-between">
           <span className="text-sm font-medium">Average Hours per Game</span>
           <span className="text-sm text-muted-foreground">
-            {stats.totalGames > 0 ? (stats.totalHoursPlayed / stats.totalGames).toFixed(1) : 0}h
+            {stats.playtimeTotal &&
+            (stats.playtimeTotal.partial || stats.playtimeTotal.hours == null)
+              ? 'Unavailable'
+              : `${stats.totalGames > 0 ? (stats.totalHoursPlayed / stats.totalGames).toFixed(1) : 0}h`}
           </span>
         </div>
         <div className="flex items-center justify-between">

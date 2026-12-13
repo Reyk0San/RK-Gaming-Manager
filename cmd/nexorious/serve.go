@@ -38,6 +38,7 @@ import (
 	steamsvc "github.com/drzero42/nexorious/internal/services/steam"
 	"github.com/drzero42/nexorious/internal/services/storelink"
 	"github.com/drzero42/nexorious/internal/services/updatecheck"
+	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
 	"github.com/drzero42/nexorious/internal/worker/tasks"
 )
 
@@ -260,6 +261,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	river.AddWorker(workers, &tasks.ImportItemWorker{DB: db, IGDBClient: igdbClient, StoragePath: cfg.StoragePath})
 	river.AddWorker(workers, &tasks.ExportJSONWorker{DB: db, StoragePath: cfg.StoragePath})
 	river.AddWorker(workers, &tasks.ExportCSVWorker{DB: db, StoragePath: cfg.StoragePath})
+	xboxBackend := xboxnetwork.NewBackend(db, encrypter, cfg)
+	xboxBackend.SetCatalog(igdbClient)
+	river.AddWorker(workers, &tasks.XboxWorker{Backend: xboxBackend})
+	river.AddWorker(workers, &tasks.XboxAuthorizationWorker{Backend: xboxBackend})
 	river.AddWorker(workers, dispatchSyncWorker)
 	river.AddWorker(workers, igdbMatchWorker)
 	river.AddWorker(workers, userGameWorker)
@@ -387,6 +392,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			river.AddWorker(newWorkers, &tasks.ImportItemWorker{DB: newDB, IGDBClient: igdbClient, StoragePath: cfg.StoragePath})
 			river.AddWorker(newWorkers, &tasks.ExportJSONWorker{DB: newDB, StoragePath: cfg.StoragePath})
 			river.AddWorker(newWorkers, &tasks.ExportCSVWorker{DB: newDB, StoragePath: cfg.StoragePath})
+			xboxBackend := xboxnetwork.NewBackend(newDB, encrypter, cfg)
+			xboxBackend.SetCatalog(igdbClient)
+			river.AddWorker(newWorkers, &tasks.XboxWorker{Backend: xboxBackend})
+			river.AddWorker(newWorkers, &tasks.XboxAuthorizationWorker{Backend: xboxBackend})
 			river.AddWorker(newWorkers, newDispatchSync)
 			river.AddWorker(newWorkers, newIGDBMatch)
 			river.AddWorker(newWorkers, newUserGame)
@@ -761,6 +770,8 @@ func buildAdapterFactory(
 func buildStoreLinkResolverFactory(db *bun.DB, encrypter *crypto.Encrypter, psnClient *playstationstoresvc.Client) func(context.Context, string, string) (storelink.Resolver, error) {
 	return func(ctx context.Context, storefront, userID string) (storelink.Resolver, error) {
 		switch storefront {
+		case "microsoft-store":
+			return xboxnetwork.StoreResolver{}, nil
 		case "steam":
 			return storelink.NewSteamResolver(), nil
 		case "gog":

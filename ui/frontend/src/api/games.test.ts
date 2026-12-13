@@ -855,6 +855,23 @@ describe('games.ts', () => {
   });
 
   describe('updatePlatformAssociation', () => {
+    it('sends an unlocked zero and restores the total without clearing other metrics', async () => {
+      server.use(
+        http.put(`${API_URL}/user-games/user-game-123/platforms/ugp-1`, async ({ request }) => {
+          expect(await request.json()).toEqual({
+            achievements_unlocked: 0,
+            clear_achievements_total_override: true,
+          });
+          return HttpResponse.json({ ...mockUserGamePlatformApi, hours_played: null });
+        }),
+      );
+      const result = await updatePlatformAssociation('user-game-123', 'ugp-1', {
+        achievementsUnlocked: 0,
+        clearAchievementsTotalOverride: true,
+      });
+      expect(result.hours_played).toBeNull();
+    });
+
     it('sends only the clear flag and keeps the returned observation', async () => {
       server.use(
         http.put(`${API_URL}/user-games/user-game-123/platforms/ugp-1`, async ({ request }) => {

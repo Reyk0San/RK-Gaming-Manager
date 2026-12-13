@@ -34,6 +34,8 @@ import (
 	playstationstoresvc "github.com/drzero42/nexorious/internal/services/playstationstore"
 	steamsvc "github.com/drzero42/nexorious/internal/services/steam"
 	"github.com/drzero42/nexorious/internal/services/updatecheck"
+	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
+	"github.com/drzero42/nexorious/internal/worker/tasks"
 	"github.com/drzero42/nexorious/ui"
 )
 
@@ -396,6 +398,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		userGamesGroup.GET("/:id", ugh.HandleGetUserGame)
 		userGamesGroup.GET("/:id/steam-progress", ugh.HandleSteamProgress)
 		userGamesGroup.GET("/:id/platforms/:platform_id/playstation-progress", ugh.HandlePlayStationProgress)
+		userGamesGroup.GET("/:id/platforms/:platform_id/xbox-progress", ugh.HandleXboxProgress)
 		userGamesGroup.PUT("/:id", ugh.HandleUpdateUserGame)
 		userGamesGroup.DELETE("/:id", ugh.HandleDeleteUserGame)
 		userGamesGroup.PUT("/:id/progress", ugh.HandleUpdateProgress)
@@ -499,6 +502,16 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		synch := NewSyncHandler(encrypter, db, riverClient, &steamClientAdapter{c: steamSvc}, &playstationStoreClientAdapter{c: psnSvc}, &epicGamesStoreClientAdapter{c: epicSvc}, &gogClientAdapter{c: gogSvc}, &humbleClientAdapter{c: humbleSvc})
 		syncGroup := e.Group("/api/sync", auth.AuthMiddleware(db))
 		synch.RegisterRoutes(syncGroup)
+		xbox := xboxnetwork.NewBackend(db, encrypter, cfg)
+		xbox.SetCatalog(igdbClient)
+		var enqueueXboxMetadata func(context.Context, int32) error
+		if riverClient != nil && igdbClient != nil && igdbClient.Configured() {
+			enqueueXboxMetadata = func(ctx context.Context, id int32) error {
+				_, err := riverClient.Insert(ctx, tasks.MetadataFetchArgs{GameID: id}, &river.InsertOpts{Queue: tasks.QueueMetadataRefresh})
+				return err
+			}
+		}
+		registerXbox(syncGroup.Group("/xbox"), xbox, enqueueXboxMetadata)
 	}
 
 	// Static cover art files from disk

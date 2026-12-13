@@ -3,6 +3,8 @@ import {
   formatTtb,
   formatIgdbRating,
   formatHoursPlayed,
+  formatPlaytimeTotal,
+  summarizePlaytime,
   formatPlatformLabel,
   resolveImageUrl,
   getCoverUrl,
@@ -88,25 +90,35 @@ describe('getCoverUrl', () => {
 
 describe('formatHoursPlayed', () => {
   it.each([
-    [0, '0h'],
-    [null, '0h'],
-    [undefined, '0h'],
-    [1.2, '1h'],
-    [1.3, '1.5h'],
-    [7.4, '7.5h'],
-    [9.74, '9.5h'],
-    [9.75, '10h'],
-    [9.8, '10h'],
-    [10, '10h'],
-    [30.299999999999997, '30h'],
-    [134, '134h'],
+    [0, '0 h'],
+    [null, 'Unavailable'],
+    [undefined, 'Unavailable'],
+    [0.001, '<1 min'],
+    [1.2, '1 h 12 min'],
+    [4.08, '4 h 5 min'],
+    [9.999, '10 h'],
+    [18.62, '18 h 37 min'],
+    [30.299999999999997, '30 h 18 min'],
   ])('formats %s as %s', (input, expected) => {
     expect(formatHoursPlayed(input as number | null | undefined)).toBe(expected);
   });
 });
 
+describe('collection playtime coverage', () => {
+  it('keeps distinct platforms and counts each association once', () => {
+    const pc = { id: 'dead-cells-pc', hours: 15.4 };
+    const console = { id: 'dead-cells-console', hours: 4.08 };
+    expect(formatPlaytimeTotal(summarizePlaytime([pc, console, pc]))).toBe('19 h 29 min');
+    expect(formatPlaytimeTotal(summarizePlaytime([pc, { ...console, hours: null }]))).toBe(
+      '15 h 24 min (partial)',
+    );
+    expect(formatPlaytimeTotal(summarizePlaytime([{ ...pc, hours: null }]))).toBe('Unavailable');
+    expect(formatPlaytimeTotal(summarizePlaytime([{ ...pc, hours: 0 }]))).toBe('0 h');
+  });
+});
+
 describe('formatTtb', () => {
-  // Same half-hour-bucket rule as formatHoursPlayed; only null handling differs
+  // Estimated playthrough times keep the original HLTB rounding.
   // (TTB uses an em-dash placeholder because "no HLTB data" is meaningfully
   // distinct from "0 hours").
   it.each([

@@ -11,6 +11,8 @@ import {
   useHumbleStatus,
 } from '@/hooks';
 import { SyncServiceCard } from '@/components/sync';
+import { XboxConnectionCard } from '@/components/sync/xbox-connection-card';
+import { useAuth } from '@/providers/auth-provider';
 import { Card, CardHeader } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -102,6 +104,7 @@ function SyncServiceCardWithStatus({
 }
 
 function SyncPage() {
+  const { user } = useAuth();
   const { data: configs, isLoading, error } = useSyncConfigs();
   const { mutateAsync: triggerSync } = useTriggerSync();
 
@@ -151,7 +154,7 @@ function SyncPage() {
         </nav>
         <h1 className="text-2xl font-bold">Sync</h1>
         <p className="text-muted-foreground">
-          Sync your Steam, Epic Games, and PlayStation Network libraries with Nexorious.
+          Manage storefront sync and your Xbox Network connection.
         </p>
       </div>
 
@@ -167,36 +170,35 @@ function SyncPage() {
         </Alert>
       )}
 
-      {!isLoading && !error && (
-        <>
-          {/* All Storefront Services Grid */}
-          <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {allStorefrontConfigs.map((config: SyncConfig) => (
-              <SyncServiceCardWithStatus
-                key={config.id}
-                config={config}
-                onTriggerSync={handleTriggerSync}
-              />
-            ))}
-          </div>
+      <div className="mb-6 grid grid-cols-1 items-start gap-4 md:grid-cols-2 lg:grid-cols-3">
+        {user && <XboxConnectionCard key={user.id} userId={user.id} />}
+        {!isLoading &&
+          !error &&
+          allStorefrontConfigs.map((config: SyncConfig) => (
+            <SyncServiceCardWithStatus
+              key={config.id}
+              config={config}
+              onTriggerSync={handleTriggerSync}
+            />
+          ))}
+      </div>
 
-          {/* Info Alert */}
-          <Alert className="mb-6">
-            <Info className="h-4 w-4" />
-            <AlertTitle>About Storefront Syncing</AlertTitle>
-            <AlertDescription>
-              <p className="mb-2">
-                Connect your gaming storefronts to automatically sync your game libraries. New games
-                will appear in your collection, and you can review pending items before they&apos;re
-                added.
-              </p>
-              <p>
-                Configure sync frequency for each storefront individually from the storefront
-                details page. Manual sync is always available regardless of your settings.
-              </p>
-            </AlertDescription>
-          </Alert>
-        </>
+      {!isLoading && !error && (
+        <Alert className="mb-6">
+          <Info className="h-4 w-4" />
+          <AlertTitle>About Storefront Syncing</AlertTitle>
+          <AlertDescription>
+            <p className="mb-2">
+              Connect your gaming storefronts to automatically sync your game libraries. New games
+              will appear in your collection, and you can review pending items before they&apos;re
+              added.
+            </p>
+            <p>
+              Configure sync frequency for each storefront individually from the storefront details
+              page. Manual sync is always available regardless of your settings.
+            </p>
+          </AlertDescription>
+        </Alert>
       )}
     </div>
   );
