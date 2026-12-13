@@ -494,18 +494,18 @@ describe('GameList', () => {
       const games = [createMockGame({ hours_played: 25 })];
       render(<GameList games={games} />);
 
-      expect(screen.getByText('25h')).toBeInTheDocument();
+      expect(screen.getByText('25 h')).toBeInTheDocument();
     });
 
-    it.each<{ name: string; value: number }>([
-      { name: '0', value: 0 },
-      { name: 'undefined', value: undefined as unknown as number },
-      { name: 'null', value: null as unknown as number },
-    ])('renders "0h" when hours_played is $name', ({ value }) => {
+    it.each<{ name: string; value: number; expected: string }>([
+      { name: '0', value: 0, expected: '0 h' },
+      { name: 'undefined', value: undefined as unknown as number, expected: 'Unavailable' },
+      { name: 'null', value: null as unknown as number, expected: 'Unavailable' },
+    ])('renders $expected when hours_played is $name', ({ value, expected }) => {
       const games = [createMockGame({ hours_played: value })];
       render(<GameList games={games} />);
 
-      expect(screen.getByText('0h')).toBeInTheDocument();
+      expect(screen.getByText(expected)).toBeInTheDocument();
     });
   });
 

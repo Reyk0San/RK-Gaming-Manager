@@ -464,9 +464,32 @@ The read API redacts locked secret names, descriptions, images, dates and rarity
 ### Open limitations and security register
 
 - F.2-03. Discovery special-character search normalization remains open.
-- F.2-04. Unavailable total playtime shown as zero remains open outside this panel.
-- F.2-05. Not Started despite observed progress remains open.
+- F.2-04. Addressed in the collection and its progress statistics by F.4.
+- F.2-05. Addressed by the opt-in Xbox status suggestion in F.4.
 - F.2-06. Inconsistent HLTB values still require investigation.
 - SEC-01. On 2026-12-11, npm audit reported 56 affected entries (2 critical) and 30 with `--omit=dev` (1 critical). The prior audit reported 93 and 44 with the same lockfile. Seroval/TanStack Router remains a publication blocker pending remediation or a documented reachability assessment.
 
 The automated runs use synthetic fixtures and do not qualify the live Xbox endpoints or Sanctuary.
+
+## F.4 playtime, manual overrides and status suggestions
+
+The collection detail and editor show effective playtime, the latest stored Xbox playtime, the manual value when present, and whether collection projection is enabled. The last measurement, manual progress update and last projection have separate labels. The existing manual row has one shared update timestamp for all three override fields. Playtime appears in hours and minutes across the collection. Stored seconds and decimal hours keep their original precision.
+
+Games and collection statistics expose `playtime_total` with nullable `hours` and a `partial` flag. Each platform association contributes its effective value at most once. A measured or manual zero contributes to measured coverage. With some unknown associations the UI displays the sum of known hours and marks it partial. With no known association it displays Unavailable. Existing numeric `hours_played` and `total_hours_played` fields remain available to older clients. Collection averages are unavailable when coverage is partial.
+
+Platform responses add `achievement_progress` with observed and manual counts and timestamps. The existing effective counts remain on the platform itself. `playtime` adds `manual_updated_at`, `projected_at` and `historical`. For linked Xbox associations, provider measurements are loaded from the exact title of the active account. A failed refresh can retain a historical observation. When projection is paused, an already projected value can differ from the latest stored observation. Disconnecting or switching accounts hides observations from the previous account.
+
+Edit or restore hours, unlocked achievements and total achievements independently. Saving sends the existing platform PUT fields and the corresponding `clear_*_override` flags. A blank draft never clears a saved override. Counts must be non-negative integers, and an edit that would make effective unlocked exceed effective total is rejected. An explicit restore uses the last available measurement for that field, even when automatic projection is paused. It can update that field's collection projection without a provider request or changing the sync setting. A missing measurement restores to unavailable. No action changes the source snapshot, individual achievements, images, dates or Gamerscore. F.3-01 is resolved for the collection editor.
+
+A linked Xbox game at Not Started can suggest In Progress when Xbox supplies positive playtime or unlocked achievements. Accepting uses the existing game PUT with `play_status` and optional `if_updated_at` from the displayed game version. A concurrent modification yields HTTP 409. Ignoring remembers the choice for that game in the current browser tab. Xbox progress does not automatically change status. The status model has no Completionist value, so F.4 does not infer a different existing status from all achievements being unlocked.
+
+### Isolated TrueNAS SCALE qualification and rollback
+
+1. Save a verified PostgreSQL backup and keep the previous F.3 image pinned by tag or digest. Build the reviewed F.4 commit locally with `docker build -t rk-gaming-manager:f4 .`. Set `RK_IMAGE` to that local image in the isolated Dockge stack and run `docker compose -f deploy/docker/compose.rk.yml config --quiet` before starting it with test data.
+2. On Back 4 Blood Xbox One, confirm 18.62 h renders as 18 h 37 min and compare the current provider values with the historical 15/93 and 220/1380 G. Set both manual hours and unlocked achievements to zero. Reload and restart the isolated stack, then sync. Restore the two fields independently and verify the snapshot, Gamerscore and source timestamps.
+3. Check both Dead Cells associations independently. Historical references are 15.4 h and 10/115 on Windows PC, 4.08 h and 7/115 on Xbox One. Edit one association, verify the other, and check partial aggregate coverage when an association has no measurement.
+4. Check HELLDIVERS 2 Windows PC for Unavailable without a suggestion. Check Grounded Xbox Series X|S for In Progress suggested while the saved status remains Not Started. Ignore in one tab and explicitly accept in a fresh tab. Confirm a manually chosen status survives a subsequent Xbox sync.
+5. Test pausing and reactivating projection, a failed refresh with historical playtime, disconnecting, reconnecting and changing accounts. Confirm a user sharing the same XUID under another account sees only their own collection. Recheck Steam and PlayStation and the F.3 achievements Grid/List, filters and pagination.
+6. Roll back by stopping the isolated application and workers and restarting the pinned F.3 image against the same schema. F.4 has no database migration. The existing override fields survive rollback and remain readable through the F.3 API. For an exact pre-test data rollback, restore the verified backup to a separate database and point the isolated stack at it.
+
+F.2-03 (Discovery search normalization), F.2-06 (HLTB values) and SEC-01 remain open. The production dependency audit must be reviewed separately from functional qualification.

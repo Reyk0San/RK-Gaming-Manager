@@ -14,7 +14,12 @@ import type { UserGame } from '@/types';
 import { cn } from '@/lib/utils';
 import { Timer } from 'lucide-react';
 import { useMediaQuery } from '@/hooks';
-import { formatTtb, formatIgdbRating, formatHoursPlayed, getCoverUrl } from '@/lib/game-utils';
+import {
+  formatTtb,
+  formatIgdbRating,
+  formatCollectionPlaytime,
+  getCoverUrl,
+} from '@/lib/game-utils';
 import { statusColors, statusLabels } from '@/lib/play-status';
 
 // Below this width the data-dense table overflows the viewport, so we render a
@@ -117,7 +122,7 @@ function GameStatRow({ game }: { game: UserGame }) {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
       <span className="flex items-center gap-1">
         <Timer className="h-3 w-3" />
-        {formatHoursPlayed(game.hours_played)}
+        {formatCollectionPlaytime(game)}
       </span>
       {game.personal_rating ? (
         <span className="flex items-center gap-1">
@@ -249,7 +254,7 @@ function GameTable({ games, isLoading, selectedIds, onSelectGame, onClickGame }:
                   <PlatformIconList platforms={game.platforms ?? []} size="sm" showLabels />
                 </TableCell>
                 <TableCell>
-                  <span className="text-sm">{formatHoursPlayed(game.hours_played)}</span>
+                  <span className="text-sm">{formatCollectionPlaytime(game)}</span>
                 </TableCell>
                 <TableCell>
                   {game.game?.howlongtobeat_main != null ||

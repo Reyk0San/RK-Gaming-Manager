@@ -2,6 +2,8 @@ package usergame
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/uptrace/bun"
@@ -37,6 +39,22 @@ type BulkRemovePlatformParams struct {
 // have changed). RowsAffected==0 → ErrNotFound.
 func UpdatePlatform(ctx context.Context, db *bun.DB, p UpdatePlatformParams) error {
 	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		fields := p.Fields
+		fields.SyncFromSource = false // an explicit edit is always manual
+		var xboxAccount string
+		if fields.ClearHoursOverride || fields.ClearAchievementsUnlockedOverride || fields.ClearAchievementsTotalOverride {
+			// Match the Xbox worker's lock order (connection, then collection).
+			// A disconnect waits before it can delete this account's projection.
+			err := tx.NewRaw(`SELECT c.account_id FROM xbox_connections c
+				JOIN user_games g ON g.user_id=c.user_id
+				JOIN user_game_platforms p ON p.user_game_id=g.id
+				WHERE c.user_id=? AND c.refresh_cipher IS NOT NULL AND g.id=? AND p.id=?
+				  AND p.storefront='microsoft-store' AND p.external_game_id IS NOT NULL
+				FOR SHARE OF c`, p.UserID, p.UserGameID, p.PlatformID).Scan(ctx, &xboxAccount)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if err := assertOwned(ctx, tx, p.UserGameID, p.UserID); err != nil {
 			return err
 		}
@@ -105,10 +123,19 @@ func UpdatePlatform(ctx context.Context, db *bun.DB, p UpdatePlatformParams) err
 			return ErrNotFound
 		}
 
-		fields := p.Fields
-		fields.SyncFromSource = false // an explicit edit is always manual
+		if xboxAccount != "" {
+			if err := projectRestoredXboxMetrics(ctx, tx, p.PlatformID, xboxAccount, fields); err != nil {
+				return err
+			}
+		}
 		if err := writeProgress(ctx, tx, p.PlatformID, fields, false); err != nil {
 			return err
+		}
+		if fields.AchievementsUnlocked != nil || fields.AchievementsTotal != nil ||
+			fields.ClearAchievementsUnlockedOverride || fields.ClearAchievementsTotalOverride {
+			if err := validateEffectiveAchievements(ctx, tx, p.PlatformID); err != nil {
+				return err
+			}
 		}
 		return promoteToInProgressIfPlayed(ctx, tx, p.UserGameID)
 	})

@@ -77,6 +77,23 @@ export interface PlatformPlaytime {
   manual_hours: number | null;
   observed_hours: number | null;
   observed_at: string | null;
+  manual_updated_at?: string | null;
+  projected_at?: string | null;
+  historical?: boolean;
+}
+
+export interface PlatformAchievementProgress {
+  manual_unlocked: number | null;
+  manual_total: number | null;
+  observed_unlocked: number | null;
+  observed_total: number | null;
+  observed_at: string | null;
+  manual_updated_at: string | null;
+}
+
+export interface PlaytimeTotal {
+  hours: number | null;
+  partial: boolean;
 }
 
 export interface UserGamePlatform {
@@ -88,8 +105,10 @@ export interface UserGamePlatform {
   storefront_details?: Storefront;
   store_url?: string;
   is_available: boolean;
-  hours_played: number;
+  hours_played: number | null;
   playtime?: PlatformPlaytime;
+  achievement_progress?: PlatformAchievementProgress;
+  sync_from_source?: boolean;
   achievements_unlocked?: number | null;
   achievements_total?: number | null;
   ownership_status: OwnershipStatus;
@@ -115,6 +134,7 @@ export interface UserGame {
   play_status: PlayStatus;
   is_wishlisted: boolean;
   hours_played: number;
+  playtime_total?: PlaytimeTotal;
   personal_notes?: string;
   platforms: UserGamePlatform[];
   tags?: Tag[];

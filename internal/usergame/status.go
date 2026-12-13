@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/uptrace/bun"
 
@@ -20,6 +21,7 @@ type UpdateFieldsParams struct {
 	UserID              string
 	UserGameID          string
 	PlayStatus          *string
+	IfUpdatedAt         *time.Time
 	PersonalNotes       *string
 	ClearPersonalNotes  bool
 	PersonalRating      *int32
@@ -39,6 +41,15 @@ func UpdateFields(ctx context.Context, db *bun.DB, p UpdateFieldsParams) error {
 	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := assertOwned(ctx, tx, p.UserGameID, p.UserID); err != nil {
 			return err
+		}
+		if p.IfUpdatedAt != nil {
+			var updatedAt time.Time
+			if err := tx.NewRaw("SELECT updated_at FROM user_games WHERE id=?", p.UserGameID).Scan(ctx, &updatedAt); err != nil {
+				return err
+			}
+			if !updatedAt.Equal(*p.IfUpdatedAt) {
+				return fmt.Errorf("game changed since the suggestion was shown: %w", ErrConflict)
+			}
 		}
 
 		setClauses := []string{"updated_at = NOW()"}

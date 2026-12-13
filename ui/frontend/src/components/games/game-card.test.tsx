@@ -212,14 +212,14 @@ describe('GameCard', () => {
       const game = createMockGame({ hours_played: 25 });
       render(<GameCard game={game} />);
 
-      expect(screen.getByText('25h')).toBeInTheDocument();
+      expect(screen.getByText('25 h')).toBeInTheDocument();
     });
 
-    it('renders 0h when hours_played is undefined', () => {
+    it('renders unavailable when hours_played is undefined', () => {
       const game = createMockGame({ hours_played: undefined as unknown as number });
       render(<GameCard game={game} />);
 
-      expect(screen.getByText('0h')).toBeInTheDocument();
+      expect(screen.getByText('Unavailable')).toBeInTheDocument();
     });
   });
 

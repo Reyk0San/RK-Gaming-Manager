@@ -3,9 +3,18 @@ import { OwnershipStatus } from '@/types';
 import { toDateInputValue } from '@/lib/game-utils';
 import type { PlatformSelection } from '@/components/ui/platform-selector';
 
+export function parseAchievementDraft(value: string) {
+  const count = Number(value);
+  return /^\d+$/.test(value) && Number.isInteger(count) && count <= 2_147_483_647
+    ? count
+    : undefined;
+}
+
 /** Per-row ownership/playtime state as edited in the form, keyed by row id. */
 export interface PlatformDetailState {
   hoursOverride?: number | null;
+  unlockedOverride?: number | null;
+  totalOverride?: number | null;
   ownershipStatus: OwnershipStatus;
   acquiredDate: string; // '' when none
 }
@@ -15,6 +24,8 @@ interface PlatformChangeSet {
     platform: string;
     storefront?: string;
     hoursPlayed?: number;
+    achievementsUnlocked?: number;
+    achievementsTotal?: number;
     ownershipStatus: OwnershipStatus;
     acquiredDate?: string;
   }[];
@@ -22,9 +33,13 @@ interface PlatformChangeSet {
   updates: {
     id: string;
     clearHoursOverride?: boolean;
+    clearAchievementsUnlockedOverride?: boolean;
+    clearAchievementsTotalOverride?: boolean;
     platform: string;
     storefront?: string;
     hoursPlayed?: number;
+    achievementsUnlocked?: number;
+    achievementsTotal?: number;
     ownershipStatus?: OwnershipStatus;
     acquiredDate?: string;
   }[];
@@ -59,6 +74,8 @@ export function planPlatformChanges(
         platform: s.platform,
         storefront: s.storefront,
         hoursPlayed: d.hoursOverride ?? undefined,
+        ...(d.unlockedOverride != null && { achievementsUnlocked: d.unlockedOverride }),
+        ...(d.totalOverride != null && { achievementsTotal: d.totalOverride }),
         ownershipStatus: d.ownershipStatus,
         acquiredDate: d.acquiredDate || undefined,
       };
@@ -84,6 +101,8 @@ export function planPlatformChanges(
     const changed =
       (o.storefront ?? '') !== (s.storefront ?? '') ||
       d.hoursOverride !== undefined ||
+      d.unlockedOverride !== undefined ||
+      d.totalOverride !== undefined ||
       ownershipChanged ||
       dateChanged;
 
@@ -94,6 +113,10 @@ export function planPlatformChanges(
         storefront: s.storefront,
         hoursPlayed: d.hoursOverride ?? undefined,
         clearHoursOverride: d.hoursOverride === null ? true : undefined,
+        ...(d.unlockedOverride === null && { clearAchievementsUnlockedOverride: true }),
+        ...(d.totalOverride === null && { clearAchievementsTotalOverride: true }),
+        ...(d.unlockedOverride != null && { achievementsUnlocked: d.unlockedOverride }),
+        ...(d.totalOverride != null && { achievementsTotal: d.totalOverride }),
         ownershipStatus: ownershipChanged ? d.ownershipStatus : undefined,
         // Carry the value as-is: '' is the explicit "clear to NULL" signal the
         // backend needs; collapsing it to undefined would drop the field and

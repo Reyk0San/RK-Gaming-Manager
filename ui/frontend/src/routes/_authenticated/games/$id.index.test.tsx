@@ -134,7 +134,7 @@ describe('GameDetailPage — Back to Games navigation', () => {
     const { rerender } = render(<GameDetailPage />);
 
     expect(screen.getByText('Manual', { exact: true })).toBeVisible();
-    expect(screen.getByText('36h')).toBeVisible();
+    expect(screen.getByText('36 h')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Use Steam playtime' }));
     expect(restorePlaytime).toHaveBeenCalledWith(
       {
@@ -147,7 +147,7 @@ describe('GameDetailPage — Back to Games navigation', () => {
 
     setGame({ ...platform, hours_played: 36, playtime: { ...observed, manual_hours: null } });
     rerender(<GameDetailPage />);
-    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
+    expect(screen.queryByText('Manual playtime')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Edit playtime' }));
     const input = screen.getByRole('spinbutton', { name: 'Manual hours' });

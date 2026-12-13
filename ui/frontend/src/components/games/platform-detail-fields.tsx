@@ -88,7 +88,9 @@ export function PlatformDetailFields({
 
         {/* Hours Played */}
         <div className="space-y-1">
-          <Label className="text-xs text-muted-foreground">Hours</Label>
+          <Label className="text-xs text-muted-foreground">
+            {onHoursChange ? 'Manual hours' : 'Hours'}
+          </Label>
           <div className="flex items-center gap-2">
             <Input
               aria-label={`Hours played on ${label}`}

@@ -59,11 +59,16 @@ func PlatformAchievements(ctx context.Context, db *bun.DB, user, game, platform 
 	var observed *time.Time
 	var unlocked, total *int
 	err := db.NewRaw(`SELECT pl.display_name,p.sync_from_source,m.achievements_unlocked,m.achievements_total,
-		p.achievements_unlocked,p.achievements_total,t.achievements_at,t.achievement_status,t.earned,t.possible,t.achievements
+		CASE WHEN o.source_account_id IS NOT NULL AND t.account_id::text IS DISTINCT FROM o.source_account_id
+			THEN m.achievements_unlocked ELSE p.achievements_unlocked END,
+		CASE WHEN o.source_account_id IS NOT NULL AND t.account_id::text IS DISTINCT FROM o.source_account_id
+			THEN m.achievements_total ELSE p.achievements_total END,
+		t.achievements_at,t.achievement_status,t.earned,t.possible,t.achievements
 	FROM user_game_platforms p
 	JOIN user_games ug ON ug.id=p.user_game_id
 	JOIN platforms pl ON pl.name=p.platform
 	LEFT JOIN progress_manual_overrides m ON m.user_game_platform_id=p.id
+	LEFT JOIN progress_observations o ON o.user_game_platform_id=p.id
 	LEFT JOIN xbox_connections c ON c.user_id=ug.user_id AND c.refresh_cipher IS NOT NULL
 	LEFT JOIN external_games e ON e.id=p.external_game_id AND e.user_id=ug.user_id AND e.storefront='microsoft-store'
 		AND e.resolved_igdb_id=ug.game_id

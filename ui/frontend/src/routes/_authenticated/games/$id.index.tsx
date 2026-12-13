@@ -4,6 +4,7 @@ import { PlatformPlaytime } from '@/components/games/platform-playtime';
 import { SteamAchievements } from '@/components/games/steam-achievements';
 import { PlayStationTrophies } from '@/components/games/playstation-trophies';
 import { XboxAchievements } from '@/components/games/xbox-achievements';
+import { XboxStatusSuggestion } from '@/components/games/xbox-status-suggestion';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import {
   useUserGame,
@@ -52,12 +53,12 @@ import { StorefrontLabel } from '@/components/storefront-link';
 import { PlatformIcon } from '@/components/ui/platform-icon';
 import {
   formatIgdbRating,
-  formatHoursPlayed,
+  formatCollectionPlaytime,
   formatTtb,
   formatPlatformLabel,
   resolveImageUrl,
 } from '@/lib/game-utils';
-import { statusLabels } from '@/lib/play-status';
+import { statusLabels, xboxProgressReason } from '@/lib/play-status';
 import {
   OwnershipStatus,
   type PlayStatus,
@@ -270,6 +271,7 @@ export function GameDetailPage() {
   }
 
   const dealLinks = buildDealLinks(game.game.title, settings?.dealRegion ?? 'us');
+  const progressReason = xboxProgressReason(game);
 
   return (
     <div className="space-y-6">
@@ -629,7 +631,7 @@ export function GameDetailPage() {
           <CardTitle>Your Information</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 gap-4">
             <div className="bg-muted/50 p-4 rounded-lg">
               <dt className="text-sm text-muted-foreground">Status</dt>
               <dd className="mt-1">
@@ -644,13 +646,13 @@ export function GameDetailPage() {
                 <StarRating value={game.personal_rating} readonly size="sm" />
               </dd>
             </div>
-            <div className="bg-muted/50 p-4 rounded-lg">
+            <div className="col-span-2 min-w-0 bg-muted/50 p-4 rounded-lg">
               <dt className="text-sm text-muted-foreground flex items-center gap-1">
                 <Clock className="h-4 w-4" /> Hours Played
               </dt>
-              <dd className="mt-1 font-medium">{formatHoursPlayed(game.hours_played)}</dd>
+              <dd className="mt-1 font-medium">{formatCollectionPlaytime(game)}</dd>
               {game.platforms.length > 0 && (
-                <dd className="mt-3 space-y-3">
+                <dd className="mt-3 grid gap-3 lg:grid-cols-2">
                   {game.platforms.map((platform) => (
                     <div key={platform.id} className="space-y-2 border-t pt-3">
                       <h4 className="text-sm font-medium">{formatPlatformLabel(platform)}</h4>
@@ -676,6 +678,11 @@ export function GameDetailPage() {
               )}
             </div>
           </div>
+          {progressReason && (
+            <div className="mt-4">
+              <XboxStatusSuggestion key={game.id} game={game} reason={progressReason} />
+            </div>
+          )}
 
           {game.tags && game.tags.length > 0 && (
             <div className="mt-4">

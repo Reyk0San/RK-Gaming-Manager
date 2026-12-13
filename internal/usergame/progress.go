@@ -2,6 +2,8 @@ package usergame
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -109,6 +111,10 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 	xboxProjection := in.SyncFromSource && in.Storefront != nil && *in.Storefront == "microsoft-store" && in.SourceAccountID != nil
 	if in.SyncFromSource {
 		guard = " WHERE EXCLUDED.observed_at >= progress_observations.observed_at"
+	} else {
+		guard = ` WHERE (EXCLUDED.hours_played IS NOT NULL AND EXCLUDED.hours_played IS DISTINCT FROM progress_manual_overrides.hours_played)
+			OR (EXCLUDED.achievements_unlocked IS NOT NULL AND EXCLUDED.achievements_unlocked IS DISTINCT FROM progress_manual_overrides.achievements_unlocked)
+			OR (EXCLUDED.achievements_total IS NOT NULL AND EXCLUDED.achievements_total IS DISTINCT FROM progress_manual_overrides.achievements_total)`
 	}
 	if xboxProjection {
 		// The account-scoped caller locks the current connection and reads the
@@ -155,7 +161,7 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 			{"achievements_total", in.ClearAchievementsTotalOverride},
 		} {
 			if field.clear {
-				if _, err := tx.NewRaw("UPDATE progress_manual_overrides SET "+field.name+" = NULL WHERE user_game_platform_id = ?", id).Exec(ctx); err != nil {
+				if _, err := tx.NewRaw("UPDATE progress_manual_overrides SET "+field.name+" = NULL, updated_at = now() WHERE user_game_platform_id = ? AND "+field.name+" IS NOT NULL", id).Exec(ctx); err != nil {
 					return err
 				}
 			}
@@ -173,8 +179,52 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
             WHERE ug.id=target.user_game_id
               AND encode(sha256(convert_to(cfg.storefront_credentials, 'UTF8')), 'hex')=o.source_account_id
           ))
+          AND (target.storefront IS DISTINCT FROM 'microsoft-store' OR o.source_account_id IS NULL OR EXISTS (
+            SELECT 1 FROM user_games ug JOIN xbox_connections c ON c.user_id=ug.user_id AND c.refresh_cipher IS NOT NULL
+            JOIN xbox_titles t ON t.account_id=c.account_id AND t.external_game_id=target.external_game_id
+            WHERE ug.id=target.user_game_id AND c.account_id::text=o.source_account_id
+          ))
         WHERE p.id = target.id AND target.id = ?`, id).Exec(ctx)
 	return err
+}
+
+// On an explicit restore, project only the requested measurements from the
+// stored Xbox title, even when automatic projection is paused. The caller
+// holds the connection and collection locks. No provider request is needed.
+func projectRestoredXboxMetrics(ctx context.Context, tx bun.IDB, id, account string, fields PlatformInput) error {
+	storefront := "microsoft-store"
+	in := PlatformInput{SyncFromSource: true, Storefront: &storefront, SourceAccountID: &account}
+	err := tx.NewRaw(`SELECT CASE WHEN ? AND t.playtime_at IS NOT NULL THEN t.seconds / 3600.0 END,
+		CASE WHEN ? AND t.achievements_at IS NOT NULL THEN t.earned END,
+		CASE WHEN ? AND t.achievements_at IS NOT NULL THEN t.possible END,
+		COALESCE(t.playtime_at,t.achievements_at)
+		FROM user_game_platforms p JOIN user_games g ON g.id=p.user_game_id
+		JOIN external_games e ON e.id=p.external_game_id AND e.user_id=g.user_id
+		  AND e.storefront=p.storefront AND e.resolved_igdb_id=g.game_id
+		JOIN xbox_titles t ON t.external_game_id=e.id AND t.account_id=?
+		WHERE p.id=? AND p.storefront='microsoft-store'`,
+		fields.ClearHoursOverride, fields.ClearAchievementsUnlockedOverride,
+		fields.ClearAchievementsTotalOverride, account, id).
+		Scan(ctx, &in.HoursPlayed, &in.AchievementsUnlocked, &in.AchievementsTotal, &in.ObservedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || (in.HoursPlayed == nil && in.AchievementsUnlocked == nil && in.AchievementsTotal == nil) {
+		return err
+	}
+	return writeProgress(ctx, tx, id, in, false)
+}
+
+func validateEffectiveAchievements(ctx context.Context, tx bun.IDB, id string) error {
+	var invalid bool
+	if err := tx.NewRaw(`SELECT COALESCE(achievements_unlocked > achievements_total, false)
+		FROM user_game_platforms WHERE id=?`, id).Scan(ctx, &invalid); err != nil {
+		return err
+	}
+	if invalid {
+		return fmt.Errorf("unlocked achievements cannot exceed the effective total: %w", ErrValidation)
+	}
+	return nil
 }
 
 // Preserve untracked platform values conservatively (e.g. older data imports).
@@ -182,7 +232,8 @@ func writeProgress(ctx context.Context, tx bun.IDB, id string, in PlatformInput,
 func preserveUntrackedProgress(ctx context.Context, tx bun.IDB, id string) error {
 	_, err := tx.NewRaw(`INSERT INTO progress_manual_overrides
         (user_game_platform_id, hours_played, achievements_unlocked, achievements_total)
-        SELECT id, hours_played, achievements_unlocked, achievements_total
+        SELECT id, CASE WHEN storefront='microsoft-store' AND external_game_id IS NOT NULL
+          THEN NULLIF(hours_played,0) ELSE hours_played END, achievements_unlocked, achievements_total
         FROM user_game_platforms p WHERE id = ?
         AND NOT EXISTS (SELECT 1 FROM progress_observations o WHERE o.user_game_platform_id = p.id)
         ON CONFLICT (user_game_platform_id) DO NOTHING`, id).Exec(ctx)
@@ -204,6 +255,10 @@ func validateProgress(in PlatformInput) error {
 		if m.AchievementsTotal != nil && *m.AchievementsTotal < 0 {
 			return fmt.Errorf("achievements_total must be non-negative: %w", ErrValidation)
 		}
+	}
+	if !in.SyncFromSource && in.Progress == nil && in.AchievementsUnlocked != nil && in.AchievementsTotal != nil &&
+		*in.AchievementsUnlocked > *in.AchievementsTotal {
+		return fmt.Errorf("unlocked achievements cannot exceed the total: %w", ErrValidation)
 	}
 	return nil
 }

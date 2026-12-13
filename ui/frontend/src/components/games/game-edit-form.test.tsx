@@ -176,7 +176,9 @@ describe('GameEditForm', () => {
 
     // Hours played is now shown as aggregate total, not as an editable input
     // The per-platform playtime inputs are in the Platforms section
-    expect(screen.getByText('10h total')).toBeInTheDocument();
+    expect(
+      within(screen.getByText('Total Hours Played').parentElement!).getByText('10 h'),
+    ).toBeInTheDocument();
   });
 
   it('renders acquired date input per platform with current value', () => {
@@ -299,12 +301,14 @@ describe('GameEditForm', () => {
 
     expect(screen.getByText('Manual', { exact: true })).toBeVisible();
     expect(
-      within(screen.getByText('Steam playtime').parentElement!).getByText('36h'),
+      within(screen.getByText('Steam playtime').parentElement!).getByText('36 h'),
     ).toBeVisible();
-    expect(screen.getByText('Last playtime sync')).toBeVisible();
+    expect(screen.getByText('Last playtime observation')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Use Steam playtime' }));
-    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
-    expect(screen.getByRole('spinbutton', { name: /hours played on/i })).toHaveValue(36);
+    expect(
+      within(screen.getByText('Effective playtime').parentElement!).getByText('36 h'),
+    ).toBeVisible();
+    expect(screen.getByRole('spinbutton', { name: /hours played on/i })).toHaveValue(null);
     expect(hooks.updatePlatform).not.toHaveBeenCalled();
     await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
     await waitFor(() =>
@@ -334,13 +338,13 @@ describe('GameEditForm', () => {
       };
       render(<GameEditForm game={game} />);
 
-      expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
+      expect(screen.queryByText('Manual playtime')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
       const input = screen.getByRole('spinbutton', { name: /hours played on/i });
       await user.clear(input);
       await user.type(input, '0');
       expect(
-        within(screen.getByText('Manual playtime').parentElement!).getByText('0h'),
+        within(screen.getByText('Manual playtime').parentElement!).getByText('0 h'),
       ).toBeVisible();
       await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
       await waitFor(() =>
@@ -353,6 +357,61 @@ describe('GameEditForm', () => {
       );
     },
   );
+
+  it('stages independent Xbox achievement edits and rejects an inconsistent effective total', async () => {
+    const user = userEvent.setup();
+    const game: UserGame = {
+      ...mockGame,
+      platforms: [
+        {
+          ...mockGame.platforms[0],
+          storefront: 'microsoft-store',
+          external_game_id: 'back-4-blood',
+          hours_played: 18.62,
+          achievements_unlocked: 15,
+          achievements_total: 93,
+          achievement_progress: {
+            manual_unlocked: null,
+            manual_total: 93,
+            observed_unlocked: 15,
+            observed_total: 100,
+            observed_at: '2026-10-29T12:00:00Z',
+            manual_updated_at: null,
+          },
+        },
+      ],
+    };
+    render(<GameEditForm game={game} />);
+    const unlocked = screen.getByRole('spinbutton', { name: 'Unlocked achievements override' });
+    const save = screen.getAllByRole('button', { name: /save changes/i })[0];
+    expect(screen.getAllByText('18 h 37 min')).not.toHaveLength(0);
+    await user.type(unlocked, '1.5');
+    expect(unlocked).toHaveAttribute('aria-invalid', 'true');
+    expect(save).toBeDisabled();
+    await user.clear(unlocked);
+    await user.type(unlocked, '94');
+    expect(save).toBeDisabled();
+    await user.clear(unlocked);
+    await user.type(unlocked, '0');
+    await user.click(
+      screen.getByRole('button', { name: 'Restore automatic value for total achievements' }),
+    );
+    expect(save).toBeEnabled();
+    await user.click(save);
+    await waitFor(() =>
+      expect(hooks.updatePlatform).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformAssociationId: 'ugp-1',
+          data: expect.objectContaining({
+            achievementsUnlocked: 0,
+            achievementsTotal: undefined,
+            clearAchievementsUnlockedOverride: undefined,
+            clearAchievementsTotalOverride: true,
+          }),
+        }),
+      ),
+    );
+  });
 
   it('saves the selected tags as names via replace-set on save (#1054)', async () => {
     const user = userEvent.setup();
