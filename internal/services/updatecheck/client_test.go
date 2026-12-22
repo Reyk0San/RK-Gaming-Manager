@@ -9,17 +9,17 @@ import (
 
 func TestFetchLatest_Success(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/drzero42/nexorious/releases/latest" {
+		if r.URL.Path != "/repos/Reyk0San/RK-Gaming-Manager/releases/latest" {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		if got := r.Header.Get("Accept"); got != "application/vnd.github+json" {
 			t.Errorf("Accept = %q, want application/vnd.github+json", got)
 		}
-		if r.Header.Get("User-Agent") == "" {
-			t.Error("expected a User-Agent header")
+		if got := r.Header.Get("User-Agent"); got != "rk-gaming-manager-update-check" {
+			t.Errorf("unexpected User-Agent %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name":"v0.10.0","html_url":"https://github.com/drzero42/nexorious/releases/tag/v0.10.0"}`))
+		_, _ = w.Write([]byte(`{"tag_name":"v0.10.0","html_url":"https://github.com/Reyk0San/RK-Gaming-Manager/releases/tag/v0.10.0"}`))
 	}))
 	defer srv.Close()
 
@@ -31,7 +31,7 @@ func TestFetchLatest_Success(t *testing.T) {
 	if rel.TagName != "v0.10.0" {
 		t.Errorf("TagName = %q, want v0.10.0", rel.TagName)
 	}
-	if rel.HTMLURL != "https://github.com/drzero42/nexorious/releases/tag/v0.10.0" {
+	if rel.HTMLURL != "https://github.com/Reyk0San/RK-Gaming-Manager/releases/tag/v0.10.0" {
 		t.Errorf("HTMLURL = %q", rel.HTMLURL)
 	}
 }

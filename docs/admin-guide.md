@@ -8,13 +8,15 @@ Administration in Nexorious comes in two parts: an **admin section** in the web 
 
 ## Deploying Nexorious
 
+> **RK Gaming Manager release transition:** this inherited guide uses legacy internal names. RK is independently versioned and has no official release at initialization. The stable Compose and Helm templates use an unpublished 0.0.0 marker; do not deploy them until the corresponding RK image is qualified. Existing development deployments are unaffected. Upstream migration-version numbers in this guide are historical Nexorious references, not RK release numbers.
+
 Nexorious is a single binary with the web interface built in, run alongside a PostgreSQL database. Whichever way you deploy it, the server needs a database it can reach and the [configuration](#configuration) below, and it serves HTTP on port 8000 by default. The schema is brought up to date by a migration step that's separate from the running server — some deployments run it for you (the Helm chart does, by default), and otherwise you run it once yourself; see [First run](#first-run).
 
 Pick the option that fits your environment.
 
 ### Docker Compose
 
-The quickest route to a production-like setup uses the published container image and a database, wired together:
+After the first qualified RK image is published, the stable template uses that container image and a database, wired together:
 
 ```bash
 cd deploy/docker
@@ -26,7 +28,7 @@ On the first launch the app serves the migration page until you apply the schema
 
 ### Native packages (Debian/Ubuntu, RHEL/Fedora/Rocky)
 
-For Debian/Ubuntu and RHEL/Fedora/Rocky hosts there are native `.deb` and `.rpm` packages on each [GitHub Release](https://github.com/drzero42/nexorious/releases), for `amd64` and `arm64`. They install the binary, a systemd service, a dedicated `nexorious` user, and a managed config file — no hand-wiring.
+**Upstream reference only — RK native packages are not published or qualified. Do not install Nexorious packages as RK updates.** For Debian/Ubuntu and RHEL/Fedora/Rocky hosts, Nexorious provides native `.deb` and `.rpm` packages on its [upstream GitHub Releases](https://github.com/drzero42/nexorious/releases), for `amd64` and `arm64`. They install the binary, a systemd service, a dedicated `nexorious` user, and a managed config file — no hand-wiring.
 
 ```bash
 # Pick the file matching your distro and architecture from the Release, then:
@@ -53,10 +55,10 @@ The service is not started automatically on install — it idles on the "databas
 
 ### Kubernetes / Helm
 
-A Helm chart is published to `oci://ghcr.io/drzero42/charts` and built on the [bjw-s common library](https://bjw-s-labs.github.io/helm-charts/):
+RK Helm OCI publishing is not yet available. The local inherited chart is built on the [bjw-s common library](https://bjw-s-labs.github.io/helm-charts/). For future use after qualifying the matching RK image, run from the RK repository root:
 
 ```bash
-helm install nexorious oci://ghcr.io/drzero42/charts/nexorious \
+helm install nexorious ./deploy/helm \
   --set nexorious.igdbClientId=YOUR_CLIENT_ID \
   --set nexorious.igdbClientSecret=YOUR_CLIENT_SECRET \
   --set nexorious.postgresql.password="$(openssl rand -hex 16)"
@@ -66,7 +68,7 @@ By default the chart adds a `migrate` initContainer that runs `nexorious migrate
 
 ### NixOS
 
-The Nix flake exposes a package, an overlay, and a NixOS module. Two input URLs are available:
+The inherited Nix flake exposes a package, an overlay, and a NixOS module. **The examples below refer to upstream Nexorious only; a stable RK Nix release and its installation path are not yet qualified. Do not use these upstream inputs as an RK update.** Two upstream input URLs are shown for historical reference:
 
 ```nix
 # Latest stable release — updates with `nix flake update`
@@ -125,7 +127,7 @@ With `database.createLocally = true` (the default) PostgreSQL is set up for you 
 
 ### Single binary
 
-On Debian/Ubuntu or RHEL/Fedora/Rocky, prefer the [native packages](#native-packages-debianubuntu-rhelfedorarocky) above — they wire up the service, user, and config for you. For other distributions, or just to try it out, you can build and run the binary directly next to a PostgreSQL instance. Build it (`make`), set at least the [database connection and `DB_ENCRYPTION_KEY`](#configuration), and start it:
+Until RK native packages are qualified, you can build and run the binary directly next to an isolated PostgreSQL instance for development. Build it (`make`), set at least the [database connection and `DB_ENCRYPTION_KEY`](#configuration), and start it:
 
 ```bash
 export DATABASE_URL="postgres://user:password@host:5432/nexorious"

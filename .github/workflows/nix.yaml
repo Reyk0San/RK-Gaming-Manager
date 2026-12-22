@@ -19,24 +19,21 @@ on:
       - 'flake.nix'
       - 'flake.lock'
 
+# Keep validation read-only. Hash corrections must be reviewed and committed
+# explicitly; the Release Please PAT must not be used by this workflow.
+permissions:
+  contents: read
+
 jobs:
   nix-build:
     name: Nix Build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          # On pull_request events, check out the actual PR branch HEAD (not the
-          # synthetic merge commit) so we can commit a hash fix and push it back.
-          ref: ${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
-          # Push the hash fix with the PAT so the new head triggers Test / CI
-          # Gate (GITHUB_TOKEN pushes do not trigger workflow runs). Fork PRs
-          # get no secrets and fall back to GITHUB_TOKEN.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          persist-credentials: false
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -44,49 +41,4 @@ jobs:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build packages
-        run: |
-          set +e
-          # Build both the server and the client. They share one vendorHash
-          # (flake.nix → goVendorHash), so building both here guards the client
-          # too — nothing else in CI/release builds .#nexctl via Nix.
-          nix build .#nexorious .#nexctl 2>&1 | tee /tmp/nix-build.log
-          BUILD_EXIT=${PIPESTATUS[0]}
-          set -e
-
-          if [ "$BUILD_EXIT" -eq 0 ]; then
-            exit 0
-          fi
-
-          # On push-to-main or non-hash failures, fail immediately — we cannot
-          # commit directly to a protected branch.
-          if [ "${{ github.event_name }}" != "pull_request" ] || ! grep -q "hash mismatch" /tmp/nix-build.log; then
-            echo "Build failed (not a hash mismatch or not a PR)."
-            exit "$BUILD_EXIT"
-          fi
-
-          echo "Hash mismatch detected — patching nix files..."
-
-          mapfile -t old_hashes < <(grep "specified:" /tmp/nix-build.log | awk '{print $NF}')
-          mapfile -t new_hashes < <(grep -E "^\s+got:" /tmp/nix-build.log | awk '{print $NF}')
-
-          if [ "${#old_hashes[@]}" -eq 0 ] || [ "${#old_hashes[@]}" -ne "${#new_hashes[@]}" ]; then
-            echo "Hash extraction produced mismatched or empty arrays — bailing out."
-            exit "$BUILD_EXIT"
-          fi
-
-          # npmDepsHash lives in nix/frontend.nix; the shared Go vendorHash
-          # lives in flake.nix (goVendorHash, used by both server and client).
-          for i in "${!old_hashes[@]}"; do
-            echo "  ${old_hashes[$i]} → ${new_hashes[$i]}"
-            sed -i "s|${old_hashes[$i]}|${new_hashes[$i]}|g" nix/frontend.nix flake.nix
-          done
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add nix/frontend.nix flake.nix
-          git diff --cached --quiet && { echo "No hash changes to commit."; exit 1; }
-          git commit -m "chore(nix): update hashes for ${{ github.head_ref }}"
-          git push origin HEAD:${{ github.head_ref }}
-
-          echo "Hashes fixed. Re-running build..."
-          nix build .#nexorious .#nexctl
+        run: nix build .#nexorious .#nexctl

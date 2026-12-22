@@ -18,7 +18,7 @@ type Release struct {
 	HTMLURL string `json:"html_url"`
 }
 
-// Client fetches the latest Nexorious release from the GitHub API.
+// Client fetches the latest RK Gaming Manager release from the GitHub API.
 type Client struct {
 	httpClient *http.Client
 	baseURL    string
@@ -37,15 +37,15 @@ func NewClientWithBaseURL(baseURL string) *Client {
 	}
 }
 
-// FetchLatest returns the latest stable release of drzero42/nexorious.
+// FetchLatest returns the latest stable release of Reyk0San/RK-Gaming-Manager.
 func (c *Client) FetchLatest(ctx context.Context) (Release, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.baseURL+"/repos/drzero42/nexorious/releases/latest", nil)
+		c.baseURL+"/repos/Reyk0San/RK-Gaming-Manager/releases/latest", nil)
 	if err != nil {
 		return Release{}, fmt.Errorf("updatecheck: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "nexorious-update-check")
+	req.Header.Set("User-Agent", "rk-gaming-manager-update-check")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

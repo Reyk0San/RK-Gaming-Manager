@@ -1,7 +1,7 @@
 nexorious has been installed.
 
 Service: {{ include "nexorious.fullname" . }}
-Image:   ghcr.io/drzero42/nexorious:{{ .Chart.AppVersion }}
+Image:   ghcr.io/reyk0san/rk-gaming-manager:{{ .Chart.AppVersion }}
 
 The 'migrate' initContainer ran pending migrations before the main pod started.
 To run migrations manually:

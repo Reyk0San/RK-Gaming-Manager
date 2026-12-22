@@ -35,7 +35,7 @@ describe('VersionFooter', () => {
         update_check_enabled: true,
         update_available: true,
         latest_version: '0.10.0',
-        release_url: 'https://github.com/drzero42/nexorious/releases/tag/v0.10.0',
+        release_url: 'https://github.com/Reyk0San/RK-Gaming-Manager/releases/tag/v0.10.0',
       },
     });
     render(<VersionFooter />);
@@ -43,7 +43,7 @@ describe('VersionFooter', () => {
     const link = screen.getByRole('link', { name: /a newer version is available/i });
     expect(link).toHaveAttribute(
       'href',
-      'https://github.com/drzero42/nexorious/releases/tag/v0.10.0',
+      'https://github.com/Reyk0San/RK-Gaming-Manager/releases/tag/v0.10.0',
     );
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
@@ -62,7 +62,7 @@ describe('VersionFooter', () => {
     });
     render(<VersionFooter />);
     const link = screen.getByRole('link', { name: /github/i });
-    expect(link).toHaveAttribute('href', 'https://github.com/drzero42/nexorious');
+    expect(link).toHaveAttribute('href', 'https://github.com/Reyk0San/RK-Gaming-Manager');
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
