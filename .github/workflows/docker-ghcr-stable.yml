@@ -23,6 +23,7 @@ jobs:
     outputs:
       commit: ${{ steps.validate.outputs.commit }}
       version: ${{ steps.validate.outputs.version }}
+      image_id: ${{ steps.inspect.outputs.image_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,8 +46,7 @@ jobs:
             git merge-base --is-ancestor HEAD origin/main
             [[ "$(cat version.txt)" == "$VERSION" ]]
             jq -e --arg v "$VERSION" '.["."] == $v' .github/.release-please-manifest.json >/dev/null
-            grep -Fx "version: $VERSION" deploy/helm/Chart.yaml
-            grep -Ex "appVersion: [\"']?$VERSION[\"']?" deploy/helm/Chart.yaml
+            python3 -c 'import re,sys; s=open("deploy/helm/Chart.yaml").read(); v=re.escape(sys.argv[1]); assert all(re.search(r"^"+k+r":\s*[\"\x27]?"+v+r"[\"\x27]?\s*(?:#.*)?$",s,re.M) for k in ("version","appVersion"))' "$VERSION"
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -57,15 +57,32 @@ jobs:
           target: runtime
           platforms: linux/amd64
           push: false
+          labels: |
+            org.opencontainers.image.source=https://github.com/Reyk0San/RK-Gaming-Manager
+            org.opencontainers.image.revision=${{ steps.validate.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.validate.outputs.version }}
           load: true
           tags: rk-stable-candidate:local
           build-args: |
             VERSION=${{ steps.validate.outputs.version }}
             COMMIT=${{ steps.validate.outputs.commit }}
       - name: Inspect candidate
+        id: inspect
         run: |
           test "$(docker image inspect rk-stable-candidate:local --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
-          docker image inspect rk-stable-candidate:local --format '{{.Id}}'
+          echo "image_id=$(docker image inspect rk-stable-candidate:local --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+          docker run --rm rk-stable-candidate:local --help
+          docker run --rm --entrypoint /usr/local/bin/nexctl rk-stable-candidate:local --help
+          docker save rk-stable-candidate:local -o candidate.tar
+          sha256sum candidate.tar > candidate.tar.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stable-candidate
+          path: |
+            candidate.tar
+            candidate.tar.sha256
+          retention-days: 1
+          if-no-files-found: error
   publish:
     needs: qualify
     if: github.repository == 'Reyk0San/RK-Gaming-Manager' && github.ref == 'refs/heads/main' && inputs.confirm_publish
@@ -79,37 +96,35 @@ jobs:
       VERSION: ${{ needs.qualify.outputs.version }}
       COMMIT: ${{ needs.qualify.outputs.commit }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          ref: ${{ needs.qualify.outputs.commit }}
-          persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+          name: stable-candidate
+      - name: Verify and load qualified image
+        env:
+          EXPECTED_ID: ${{ needs.qualify.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          sha256sum -c candidate.tar.sha256
+          docker load -i candidate.tar
+          test "$(docker image inspect rk-stable-candidate:local --format '{{.Id}}')" = "$EXPECTED_ID"
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish versioned image
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          target: runtime
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ env.VERSION }}
-            ${{ env.IMAGE }}:sha-${{ env.COMMIT }}
-          build-args: |
-            VERSION=${{ env.VERSION }}
-            COMMIT=${{ env.COMMIT }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/Reyk0San/RK-Gaming-Manager
-            org.opencontainers.image.revision=${{ env.COMMIT }}
-            org.opencontainers.image.version=${{ env.VERSION }}
-      - name: Record digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+      - name: Refuse existing tags and publish qualified image
         run: |
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf '%s@%s\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          # Fail closed: only an explicit registry 404 permits a new tag.
+          TOKEN=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:reyk0san/rk-gaming-manager:pull,push" | jq -er .token)
+          for TAG in "$VERSION" "stable-sha-$COMMIT"; do
+            STATUS=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' "https://ghcr.io/v2/reyk0san/rk-gaming-manager/manifests/$TAG")
+            [[ "$STATUS" == 404 ]] || { echo "::error::Tag check returned $STATUS"; exit 1; }
+          done
+          docker tag rk-stable-candidate:local "$IMAGE:$VERSION"
+          docker tag rk-stable-candidate:local "$IMAGE:stable-sha-$COMMIT"
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:stable-sha-$COMMIT"
+          docker image inspect "$IMAGE:$VERSION" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
