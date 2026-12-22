@@ -1,29 +1,39 @@
 ---
 name: Release Please
 
+# Qualification only: publication and automated triggers will be introduced
+# after the first release candidate and its Docker image have been validated.
 on:
-  push:
-    branches: [main]
-  schedule:
-    # Daily reconciliation at 06:00 UTC. Catches edge cases where a push to
-    # main didn't trigger the action (e.g. concurrent merges). The Release PR
-    # is updated in-place; this is idempotent.
-    - cron: '0 6 * * *'
   workflow_dispatch:
+    inputs:
+      confirm_prepare:
+        description: 'Prepare or update a release PR only (no tag or release)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rk-release-please-main
+  cancel-in-progress: false
 
 jobs:
   release-please:
     name: Release Please
+    if: >-
+      github.repository == 'Reyk0San/RK-Gaming-Manager' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.confirm_prepare
     runs-on: ubuntu-latest
 
-    permissions:
-      contents: write
-      pull-requests: write
-
     steps:
-      - name: Run release-please
+      - name: Prepare release PR only
         uses: googleapis/release-please-action@v5
         with:
+          target-branch: main
           config-file: .github/release-please-config.json
           manifest-file: .github/.release-please-manifest.json
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          skip-github-release: true
