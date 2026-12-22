@@ -29,7 +29,7 @@ describe('resolveDocHref', () => {
   it('maps a non-embedded ../ .md link to a GitHub source URL', () => {
     expect(resolveDocHref('../DEV.md', 'admin-guide')).toEqual({
       type: 'external',
-      value: 'https://github.com/drzero42/nexorious/blob/main/DEV.md',
+      value: 'https://github.com/Reyk0San/RK-Gaming-Manager/blob/main/DEV.md',
     });
   });
 

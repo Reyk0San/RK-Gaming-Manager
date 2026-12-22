@@ -392,7 +392,7 @@ controllers:
     initContainers:
       migrate:
         image:
-          repository: ghcr.io/drzero42/nexorious
+          repository: ghcr.io/reyk0san/rk-gaming-manager
           tag: "{{ .Chart.AppVersion }}"
           pullPolicy: IfNotPresent
         command:
@@ -468,7 +468,7 @@ controllers:
     containers:
       main:
         image:
-          repository: ghcr.io/drzero42/nexorious
+          repository: ghcr.io/reyk0san/rk-gaming-manager
           tag: "{{ .Chart.AppVersion }}"
           pullPolicy: IfNotPresent
         command:

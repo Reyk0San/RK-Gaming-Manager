@@ -1,37 +1,38 @@
 # Development Guide
 
-## Releases
+## RK Gaming Manager releases
 
-Releases are managed by [release-please](https://github.com/googleapis/release-please), which watches commits on `main` and maintains an open Release PR. Merge the Release PR when you're ready to ship.
+RK Gaming Manager is a fork of Nexorious with independent semantic versioning.
+At initialization there are no RK releases or tags. The first intended release
+is `v0.1.0`; `version.txt` and the tracked Docker, Helm and Nix markers use
+`0.0.0` only as an unpublished bootstrap sentinel. Never publish or deploy
+that sentinel. The upstream history remains in [docs/CHANGELOG-NEXORIOUS.md](docs/CHANGELOG-NEXORIOUS.md).
 
-### Normal release
+- `develop`: integration and qualification; the existing confirmed manual GHCR
+  workflow publishes `develop` and `sha-<commit>` images.
+- `main`: approved release code only. Merge a qualified promotion PR before
+  preparing an official release.
+- Release Please: manual, explicitly confirmed, PR-only during qualification.
+  Keep it disabled until the release configuration and permissions are approved.
+  Validate the generated PR, including the first version, changelog, manifest,
+  version.txt and all extra-file version markers. Do not merge any release PR
+  or publish a tag until authorized.
+- Intended stable image: `ghcr.io/reyk0san/rk-gaming-manager:<version>` (without
+  the Git tag's v prefix). Docker linux/amd64 is the first publication target.
+  The stable publication workflow is not yet qualified. Promote latest only
+  after the corresponding versioned image passes qualification.
+- Helm OCI charts, Nix stable releases and native packages are not available
+  from RK at initialization. Upstream publishing workflows are archived rather
+  than active. Internal legacy binary, database and package names are preserved
+  for compatibility; this is not a schema migration or a branding refactor.
 
-1. Merge one or more `feat:` or `fix:` PRs to `main`.
-2. release-please opens (or updates) a PR titled `chore: release main` proposing the next version.
-3. Review the `CHANGELOG.md` diff and version bumps in `Chart.yaml`, `docker-compose.yml`, and `flake.nix`.
-4. Merge the Release PR. CI (`release-artifacts.yaml`) then builds, for both amd64 and arm64, the raw binary, the `.deb`, the `.rpm`, and the multi-arch container image — all from the same per-arch binary — smoke-tests every package, publishes the GitHub Release assets, pushes the image and Helm chart, and advances the `release` branch. There is no nightly or dev build flow; artifacts are produced only when a release is published.
+### Version bump rules
 
-### Forcing a specific version
-
-If you want the next release to be a specific version (e.g. bump minor instead of patch), add a `Release-As: X.Y.Z` line to the **PR description** before squash-merging. The repo uses `squash_merge_commit_message=PR_BODY`, so GitHub includes the PR description in the commit body and release-please picks up the trailer automatically.
-
-Alternatively, push an empty commit directly to `main`:
-
-```bash
-git commit --allow-empty -m "chore: release 0.2.0" -m "Release-As: 0.2.0"
-git push origin main
-```
-
-Either way, release-please will update the open Release PR to propose the specified version.
-
-### Version bump rules (pre-1.0)
-
-| Commit prefix | Version bump |
-|---|---|
-| `fix:` | patch (0.1.0 → 0.1.1) |
-| `feat:` | patch (0.1.0 → 0.1.1) |
-| `feat!:` or `BREAKING CHANGE:` footer | minor (0.1.0 → 0.2.0) |
-| `chore:`, `docs:`, `ci:`, etc. | no release |
+Use Conventional Commits: fix for a patch, feat for a minor, and a breaking
+change for a major bump under the default strategy. The first release is
+explicitly targeted at 0.1.0. If an override is needed after reviewing the
+dry-run, use a one-time Release-As trailer in an approved commit; do not push
+directly to main or permanently force a version in the configuration.
 
 ## Prerequisites
 
@@ -326,7 +327,7 @@ docker build --target runtime \
   -t nexorious:local .
 ```
 
-The `Dockerfile` shares a single `runtime-base` stage between `runtime` (the full source build above) and `runtime-ci` (used only by CI, which copies a prebuilt per-arch binary from a buildx named context instead of compiling). Building `runtime-ci` locally requires that named context — see `.github/workflows/release-artifacts.yaml`.
+The `Dockerfile` shares a single `runtime-base` stage between `runtime` (the full source build above) and `runtime-ci` (used only by CI, which copies a prebuilt per-arch binary from a buildx named context instead of compiling). Building `runtime-ci` locally requires that named context — see the archived `.github/disabled-workflows/release-artifacts.yaml` for upstream reference only.
 
 **Run the server:**
 

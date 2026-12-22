@@ -25,7 +25,7 @@ func releaseServer(t *testing.T, status int, body string) (*httptest.Server, *in
 }
 
 func TestCheckForUpdate(t *testing.T) {
-	const release = `{"tag_name":"v1.1.0","html_url":"https://github.com/drzero42/nexorious/releases/tag/v1.1.0"}`
+	const release = `{"tag_name":"v1.1.0","html_url":"https://github.com/Reyk0San/RK-Gaming-Manager/releases/tag/v1.1.0"}`
 
 	t.Run("newer release available", func(t *testing.T) {
 		srv, _ := releaseServer(t, http.StatusOK, release)
@@ -101,7 +101,7 @@ func pointClientAt(t *testing.T, srv *httptest.Server) {
 }
 
 func TestVersionCmd_UpdateCheck(t *testing.T) {
-	const release = `{"tag_name":"v1.1.0","html_url":"https://github.com/drzero42/nexorious/releases/tag/v1.1.0"}`
+	const release = `{"tag_name":"v1.1.0","html_url":"https://github.com/Reyk0San/RK-Gaming-Manager/releases/tag/v1.1.0"}`
 
 	t.Run("reports available update", func(t *testing.T) {
 		srv, _ := releaseServer(t, http.StatusOK, release)

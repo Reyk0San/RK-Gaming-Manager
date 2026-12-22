@@ -12,8 +12,8 @@
         (system: f nixpkgs.legacyPackages.${system});
 
       # release-please keeps this in sync with Chart.yaml etc.
-      # On the release branch a CI-created nix/release-version.txt overrides it.
-      _releaseVersion = "0.97.6"; # x-release-please-version
+      # 0.0.0 is an unpublished bootstrap sentinel; stable Nix publishing is deferred.
+      _releaseVersion = "0.0.0"; # x-release-please-version
       version =
         if builtins.pathExists ./nix/release-version.txt
         then builtins.readFile ./nix/release-version.txt
@@ -23,8 +23,8 @@
       # and client (nexctl) build from the same go.mod/go.sum, and buildGoModule's
       # vendorHash is independent of subPackages, so the two are always identical
       # — sharing one value here makes drift impossible. When go.mod/go.sum
-      # changes, the Nix Build workflow rebuilds both packages and patches this
-      # line; to refresh by hand set it to lib.fakeHash, run `nix build .#nexorious`,
+      # changes, the read-only Nix Build workflow rebuilds both packages. To
+      # refresh the hash by hand set it to lib.fakeHash, run `nix build .#nexorious`,
       # and copy the "got:" hash.
       goVendorHash = "sha256-P4i7d1ZDwQqCVyrfravLBcRW7Y56NNxKUqT5U8lqyyQ=";
     in

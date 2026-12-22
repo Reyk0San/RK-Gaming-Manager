@@ -1,6 +1,8 @@
 # nexorious Helm chart
 
-Helm chart for [nexorious](https://github.com/drzero42/nexorious) (self-hosted game collection).
+Inherited Helm chart adapted for [RK Gaming Manager](https://github.com/Reyk0San/RK-Gaming-Manager). The internal Helm names remain unchanged for compatibility.
+
+> RK Helm OCI publication is not configured. This chart is for local validation only until a matching RK image is qualified; appVersion 0.0.0 is not a published image.
 
 Built on the [bjw-s common library](https://bjw-s-labs.github.io/helm-charts/).
 Ships an in-cluster PostgreSQL StatefulSet by default and a single Deployment
@@ -11,7 +13,7 @@ running the Go binary in two phases:
 2. `main` container — runs `/app/nexorious serve`; the Go binary embeds the
    React SPA and runs the API, workers, and scheduler in one process.
 
-Image: `ghcr.io/drzero42/nexorious:<appVersion>`.
+Image: `ghcr.io/reyk0san/rk-gaming-manager:<appVersion>`.
 
 ## Requirements
 
@@ -45,8 +47,7 @@ pull it from an external Secret.
 ## Install
 
 ```sh
-helm install nexorious oci://ghcr.io/drzero42/charts/nexorious \
-  --version 0.1.0 \
+helm install nexorious ./deploy/helm \
   --set nexorious.igdbClientId="..." \
   --set nexorious.igdbClientSecret="..."
 ```
@@ -54,7 +55,7 @@ helm install nexorious oci://ghcr.io/drzero42/charts/nexorious \
 Upgrade:
 
 ```sh
-helm upgrade nexorious oci://ghcr.io/drzero42/charts/nexorious --version 0.1.0 -f my-values.yaml
+helm upgrade nexorious ./deploy/helm -f my-values.yaml
 ```
 
 > **Note on `--set` for secrets:** the snippet above leaves the IGDB
@@ -68,12 +69,10 @@ helm upgrade nexorious oci://ghcr.io/drzero42/charts/nexorious --version 0.1.0 -
 
 ### Pinning the image tag
 
-Each released chart pins the nexorious image to its own `appVersion`
+Once RK release images are available, the chart pins the RK image to its own `appVersion`
 (release-please keeps the chart version and `appVersion` in sync), so
 installing chart `X.Y.Z` already deploys image `X.Y.Z` without any
-extra configuration. Dev builds from `main` use `appVersion: dev`,
-which is a moving target and unsuitable for real deployments — pin to
-a release chart instead.
+extra configuration. The unpublished `0.0.0` marker is unsuitable for deployment. Validate the chart and use a qualified matching image.
 
 To run a *different* image release than the chart was built for,
 override both the main container and the migrate initContainer to the
@@ -257,8 +256,8 @@ nexorious:
 
 Then:
 ```sh
-helm install nexorious oci://ghcr.io/drzero42/charts/nexorious \
-  --version 0.1.0 -f my-values.yaml
+helm install nexorious ./deploy/helm \
+  -f my-values.yaml
 ```
 
 The `migrate` initContainer applies migrations against the external
