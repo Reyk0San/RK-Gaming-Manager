@@ -24,6 +24,7 @@ jobs:
       commit: ${{ steps.validate.outputs.commit }}
       version: ${{ steps.validate.outputs.version }}
       image_id: ${{ steps.inspect.outputs.image_id }}
+      archive_sha: ${{ steps.inspect.outputs.archive_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -43,10 +44,13 @@ jobs:
             [[ "$GITHUB_REF" == refs/heads/main ]]
             gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" | jq -e --arg tag "v$VERSION" '.tag_name == $tag and (.draft|not) and (.prerelease|not)' >/dev/null
             git checkout --detach "refs/tags/v$VERSION"
-            git merge-base --is-ancestor HEAD origin/main
+            git merge-base --is-ancestor HEAD "$GITHUB_SHA"
             [[ "$(cat version.txt)" == "$VERSION" ]]
             jq -e --arg v "$VERSION" '.["."] == $v' .github/.release-please-manifest.json >/dev/null
-            python3 -c 'import re,sys; s=open("deploy/helm/Chart.yaml").read(); v=re.escape(sys.argv[1]); assert all(re.search(r"^"+k+r":\s*[\"\x27]?"+v+r"[\"\x27]?\s*(?:#.*)?$",s,re.M) for k in ("version","appVersion"))' "$VERSION"
+            grep -Fx "version: $VERSION # x-release-please-version" deploy/helm/Chart.yaml
+            grep -Fx "appVersion: \"$VERSION\" # x-release-please-version" deploy/helm/Chart.yaml
+            grep -F "image: ghcr.io/reyk0san/rk-gaming-manager:$VERSION # x-release-please-version" deploy/docker/docker-compose.yml
+            grep -F "_releaseVersion = \"$VERSION\"; # x-release-please-version" flake.nix
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -68,13 +72,19 @@ jobs:
             COMMIT=${{ steps.validate.outputs.commit }}
       - name: Inspect candidate
         id: inspect
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+          COMMIT: ${{ steps.validate.outputs.commit }}
         run: |
+          set -euo pipefail
           test "$(docker image inspect rk-stable-candidate:local --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
           echo "image_id=$(docker image inspect rk-stable-candidate:local --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
           docker run --rm rk-stable-candidate:local --help
           docker run --rm --entrypoint /usr/local/bin/nexctl rk-stable-candidate:local --help
+          bash scripts/rk-stable-smoke.sh rk-stable-candidate:local "${VERSION}" "${COMMIT}"
           docker save rk-stable-candidate:local -o candidate.tar
           sha256sum candidate.tar > candidate.tar.sha256
+          echo "archive_sha=$(cut -d ' ' -f1 candidate.tar.sha256)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: stable-candidate
@@ -96,14 +106,21 @@ jobs:
       VERSION: ${{ needs.qualify.outputs.version }}
       COMMIT: ${{ needs.qualify.outputs.commit }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: stable-candidate
       - name: Verify and load qualified image
         env:
           EXPECTED_ID: ${{ needs.qualify.outputs.image_id }}
+          EXPECTED_SHA: ${{ needs.qualify.outputs.archive_sha }}
         run: |
           set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  candidate.tar\n' "$EXPECTED_SHA" | sha256sum -c -
           sha256sum -c candidate.tar.sha256
           docker load -i candidate.tar
           test "$(docker image inspect rk-stable-candidate:local --format '{{.Id}}')" = "$EXPECTED_ID"
@@ -115,15 +132,19 @@ jobs:
       - name: Refuse existing tags and publish qualified image
         run: |
           set -euo pipefail
-          # Fail closed: only an explicit registry 404 permits a new tag.
-          TOKEN=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:reyk0san/rk-gaming-manager:pull,push" | jq -er .token)
+          # shellcheck disable=SC1091
+          source scripts/rk-stable-guard.sh
+          TOKEN=$(curl --fail --silent --show-error --max-time 30 -u "$GITHUB_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:reyk0san/rk-gaming-manager:pull,push" | jq -er '.token | select(type == "string" and length > 0)')
+          echo "::add-mask::$TOKEN"
+          registry=https://ghcr.io/v2/reyk0san/rk-gaming-manager
           for TAG in "$VERSION" "stable-sha-$COMMIT"; do
-            STATUS=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' "https://ghcr.io/v2/reyk0san/rk-gaming-manager/manifests/$TAG")
-            [[ "$STATUS" == 404 ]] || { echo "::error::Tag check returned $STATUS"; exit 1; }
+            require_absent_tag "$registry" "$TOKEN" "$TAG"
           done
           docker tag rk-stable-candidate:local "$IMAGE:$VERSION"
           docker tag rk-stable-candidate:local "$IMAGE:stable-sha-$COMMIT"
+          require_absent_tag "$registry" "$TOKEN" "$VERSION"
           docker push "$IMAGE:$VERSION"
+          require_absent_tag "$registry" "$TOKEN" "stable-sha-$COMMIT"
           docker push "$IMAGE:stable-sha-$COMMIT"
           docker image inspect "$IMAGE:$VERSION" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"
         env:
