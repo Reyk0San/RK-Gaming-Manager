@@ -1,0 +1,89 @@
+---
+name: RP-10 qualification (read only)
+
+# Temporary qualification on the existing, same-repository draft PR only.
+# Remove this workflow from the PR after collecting the results.
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+    paths:
+      - '.github/workflows/rp10-qualification.yaml'
+
+permissions: {}
+
+jobs:
+  pat-read-only:
+    if: >-
+      github.repository == 'Reyk0San/RK-Gaming-Manager' &&
+      github.event.pull_request.number == 11 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'chore/release-please-initialization' &&
+      github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate PAT using REST and GraphQL queries only
+        env:
+          RP_PAT: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$RP_PAT" ]]; then
+            echo "::error::RELEASE_PLEASE_TOKEN is missing"
+            exit 1
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          api=https://api.github.com/repos/Reyk0San/RK-Gaming-Manager
+          headers=(-H "Authorization: Bearer $RP_PAT" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+          curl --silent --show-error --fail --max-time 30 "${headers[@]}" "$api" -o "$tmp/repo.json"
+          jq -e '.full_name == "Reyk0San/RK-Gaming-Manager" and .default_branch == "main"' "$tmp/repo.json" >/dev/null
+          curl --silent --show-error --fail --max-time 30 "${headers[@]}" "$api/pulls/11" -o "$tmp/pr.json"
+          jq -e --arg sha "$EXPECTED_HEAD" '.head.sha == $sha and .base.ref == "main" and .draft and .state == "open" and (.merged == false)' "$tmp/pr.json" >/dev/null
+          curl --silent --show-error --fail --max-time 30 "${headers[@]}" "$api/releases?per_page=1" -o "$tmp/releases.json"
+          jq -e 'length == 0' "$tmp/releases.json" >/dev/null
+          curl --silent --show-error --fail --max-time 30 "${headers[@]}" "$api/tags?per_page=1" -o "$tmp/tags.json"
+          jq -e 'length == 0' "$tmp/tags.json" >/dev/null
+          query='query { repository(owner:"Reyk0San", name:"RK-Gaming-Manager") { nameWithOwner defaultBranchRef { name } releases(first:1) { nodes { name } } ref(qualifiedName:"refs/heads/chore/release-please-initialization") { target { oid } } } }'
+          jq -n --arg query "$query" '{query:$query}' > "$tmp/query.json"
+          curl --silent --show-error --fail --max-time 30 "${headers[@]}" -H 'Content-Type: application/json' --data-binary @"$tmp/query.json" https://api.github.com/graphql -o "$tmp/graphql.json"
+          jq -e --arg sha "$EXPECTED_HEAD" '(.errors == null) and .data.repository.nameWithOwner == "Reyk0San/RK-Gaming-Manager" and .data.repository.defaultBranchRef.name == "main" and .data.repository.ref.target.oid == $sha and (.data.repository.releases.nodes | length == 0)' "$tmp/graphql.json" >/dev/null
+          echo "PASS: PAT authenticated; REST repository/PR/tags/releases and GraphQL release/ref queries succeeded."
+          echo "No write endpoint or GraphQL mutation was invoked."
+  live-dry-run:
+    if: >-
+      github.repository == 'Reyk0San/RK-Gaming-Manager' &&
+      github.event.pull_request.number == 11 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'chore/release-please-initialization' &&
+      github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Install exact Release Please engine (no token)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm install --prefix "$RUNNER_TEMP/rp10-engine" --ignore-scripts --no-audit --no-fund --save-exact release-please@17.13.1
+          "$RUNNER_TEMP/rp10-engine/node_modules/.bin/release-please" --version
+      - name: Run real dry-run with read-only job token
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/rp10-engine/node_modules/.bin/release-please" release-pr \
+            --dry-run \
+            --token "$GH_READ_TOKEN" \
+            --repo-url=Reyk0San/RK-Gaming-Manager \
+            --target-branch=chore/release-please-initialization \
+            --config-file=.github/release-please-config.json \
+            --manifest-file=.github/.release-please-manifest.json | tee "$RUNNER_TEMP/rp10-dry-run.log"
+          grep -F 'Would open 0 pull requests' "$RUNNER_TEMP/rp10-dry-run.log"
+          echo "PASS: live dry-run succeeded, no eligible release changes."
