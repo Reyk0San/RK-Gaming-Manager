@@ -165,3 +165,5 @@ jobs:
           fi
           echo "PASS Q05: tampered archive rejected"
           echo "PASS Q10: no registry login or push in qualification workflow"
+
+# Retry after correcting ephemeral port discovery on restart.

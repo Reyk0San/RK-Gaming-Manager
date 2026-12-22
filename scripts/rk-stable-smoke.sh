@@ -12,7 +12,7 @@ cleanup() {
   docker network rm "$network" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-trap 'docker logs "$app" 2>/dev/null || true' ERR
+trap 'docker ps -a --filter "name=$app"; docker port "$app" || true; docker logs "$app" 2>/dev/null || true' ERR
 test "$(docker run --rm --network none "$image" version --no-check)" = "nexorious $version ($commit)"
 test "$(docker run --rm --network none --entrypoint id "$image" -u)" = 10001
 docker network create "$network"
@@ -28,10 +28,14 @@ env_args=(-e "DATABASE_URL=postgres://rk:rk-test-only@$db:5432/rk?sslmode=disabl
   -e DB_ENCRYPTION_KEY=rk-ci-only-qualification-key-not-for-production
   -e UPDATE_CHECK_ENABLED=false -e SESSION_COOKIE_SECURE=false)
 docker run -d --name "$app" --network "$network" -p 127.0.0.1::8000 "${env_args[@]}" "$image" serve --migrate
-port=$(docker port "$app" 8000/tcp | sed 's/.*://')
 wait_health() {
+  local port
   for _ in {1..90}; do
+    # Docker may allocate another ephemeral host port on restart.
+    port=$(docker port "$app" 8000/tcp 2>/dev/null | sed 's/.*://') || continue
+    [[ "$port" =~ ^[0-9]+$ ]] || { sleep 2; continue; }
     if curl --silent --fail --max-time 3 "http://127.0.0.1:$port/health" | jq -e '.status == "ok" and .backup_available == true' >/dev/null 2>&1; then
+      echo "Health OK on host port $port"
       return 0
     fi
     sleep 2
@@ -39,6 +43,7 @@ wait_health() {
   return 1
 }
 wait_health
+port=$(docker port "$app" 8000/tcp | sed 's/.*://')
 curl --fail --silent --show-error "http://127.0.0.1:$port/setup" >/dev/null
 docker exec "$db" psql -U rk -d rk -Atc "SELECT current_setting('server_version_num')::int >= 180000 AND current_setting('server_version_num')::int < 190000" | grep -Fx t
 docker restart "$app" >/dev/null
