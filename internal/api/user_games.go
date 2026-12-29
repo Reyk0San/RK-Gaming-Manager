@@ -49,31 +49,44 @@ type createUserGameRequest struct {
 }
 
 type playtimeResponse struct {
-	ManualHours   *float64   `json:"manual_hours"`
-	ObservedHours *float64   `json:"observed_hours"`
-	ObservedAt    *time.Time `json:"observed_at"`
+	ManualHours     *float64   `json:"manual_hours"`
+	ObservedHours   *float64   `json:"observed_hours"`
+	ObservedAt      *time.Time `json:"observed_at"`
+	ManualUpdatedAt *time.Time `json:"manual_updated_at"`
+	ProjectedAt     *time.Time `json:"projected_at"`
+	Historical      bool       `json:"historical"`
+}
+
+type achievementProgressResponse struct {
+	ManualUnlocked   *int       `json:"manual_unlocked"`
+	ManualTotal      *int       `json:"manual_total"`
+	ObservedUnlocked *int       `json:"observed_unlocked"`
+	ObservedTotal    *int       `json:"observed_total"`
+	ObservedAt       *time.Time `json:"observed_at"`
+	ManualUpdatedAt  *time.Time `json:"manual_updated_at"`
 }
 
 // userGamePlatformResponse is the API DTO for a user game platform entry with nested detail objects.
 type userGamePlatformResponse struct {
-	Playtime             playtimeResponse    `json:"playtime"`
-	ID                   string              `json:"id"`
-	UserGameID           string              `json:"user_game_id"`
-	Platform             *string             `json:"platform"`
-	Storefront           *string             `json:"storefront"`
-	IsAvailable          bool                `json:"is_available"`
-	HoursPlayed          *float64            `json:"hours_played"`
-	AchievementsUnlocked *int                `json:"achievements_unlocked"`
-	AchievementsTotal    *int                `json:"achievements_total"`
-	OwnershipStatus      *string             `json:"ownership_status"`
-	AcquiredDate         *time.Time          `json:"acquired_date"`
-	ExternalGameID       *string             `json:"external_game_id"`
-	SyncFromSource       bool                `json:"sync_from_source"`
-	CreatedAt            time.Time           `json:"created_at"`
-	UpdatedAt            time.Time           `json:"updated_at"`
-	PlatformDetails      *platformResponse   `json:"platform_details,omitempty"`
-	StorefrontDetails    *storefrontResponse `json:"storefront_details,omitempty"`
-	StoreURL             *string             `json:"store_url,omitempty"`
+	Playtime             playtimeResponse            `json:"playtime"`
+	AchievementProgress  achievementProgressResponse `json:"achievement_progress"`
+	ID                   string                      `json:"id"`
+	UserGameID           string                      `json:"user_game_id"`
+	Platform             *string                     `json:"platform"`
+	Storefront           *string                     `json:"storefront"`
+	IsAvailable          bool                        `json:"is_available"`
+	HoursPlayed          *float64                    `json:"hours_played"`
+	AchievementsUnlocked *int                        `json:"achievements_unlocked"`
+	AchievementsTotal    *int                        `json:"achievements_total"`
+	OwnershipStatus      *string                     `json:"ownership_status"`
+	AcquiredDate         *time.Time                  `json:"acquired_date"`
+	ExternalGameID       *string                     `json:"external_game_id"`
+	SyncFromSource       bool                        `json:"sync_from_source"`
+	CreatedAt            time.Time                   `json:"created_at"`
+	UpdatedAt            time.Time                   `json:"updated_at"`
+	PlatformDetails      *platformResponse           `json:"platform_details,omitempty"`
+	StorefrontDetails    *storefrontResponse         `json:"storefront_details,omitempty"`
+	StoreURL             *string                     `json:"store_url,omitempty"`
 }
 
 func toUserGamePlatformResponse(ugp models.UserGamePlatform) userGamePlatformResponse {
@@ -93,19 +106,54 @@ func toUserGamePlatformResponse(ugp models.UserGamePlatform) userGamePlatformRes
 		CreatedAt:            ugp.CreatedAt,
 		UpdatedAt:            ugp.UpdatedAt,
 	}
-	if ugp.ManualProgress != nil {
-		resp.Playtime.ManualHours = ugp.ManualProgress.HoursPlayed
-	}
-	if ugp.PlayStationObservationHidden {
-		resp.HoursPlayed = resp.Playtime.ManualHours
-		resp.AchievementsUnlocked, resp.AchievementsTotal = nil, nil
-		if ugp.ManualProgress != nil {
-			resp.AchievementsUnlocked, resp.AchievementsTotal = ugp.ManualProgress.AchievementsUnlocked, ugp.ManualProgress.AchievementsTotal
+	if manual := ugp.ManualProgress; manual != nil {
+		resp.Playtime.ManualHours = manual.HoursPlayed
+		if manual.HoursPlayed != nil {
+			resp.Playtime.ManualUpdatedAt = &manual.UpdatedAt
+		}
+		resp.AchievementProgress.ManualUnlocked = manual.AchievementsUnlocked
+		resp.AchievementProgress.ManualTotal = manual.AchievementsTotal
+		if manual.AchievementsUnlocked != nil || manual.AchievementsTotal != nil {
+			resp.AchievementProgress.ManualUpdatedAt = &manual.UpdatedAt
 		}
 	}
-	if !ugp.PlayStationObservationHidden && ugp.ObservedProgress != nil && ugp.ObservedProgress.HoursPlayed != nil {
-		resp.Playtime.ObservedHours = ugp.ObservedProgress.HoursPlayed
-		resp.Playtime.ObservedAt = &ugp.ObservedProgress.ObservedAt
+	isXbox := ugp.Storefront != nil && *ugp.Storefront == "microsoft-store" && ugp.ExternalGameID != nil
+	if ugp.ObservationHidden {
+		resp.HoursPlayed = resp.Playtime.ManualHours
+		resp.AchievementsUnlocked = resp.AchievementProgress.ManualUnlocked
+		resp.AchievementsTotal = resp.AchievementProgress.ManualTotal
+	}
+	if observed := ugp.ObservedProgress; !ugp.ObservationHidden && observed != nil {
+		resp.Playtime.ProjectedAt = observed.ProjectedAt
+		if !isXbox {
+			resp.Playtime.ObservedHours = observed.HoursPlayed
+			if observed.HoursPlayed != nil {
+				resp.Playtime.ObservedAt = &observed.ObservedAt
+			}
+			resp.AchievementProgress.ObservedUnlocked = observed.AchievementsUnlocked
+			resp.AchievementProgress.ObservedTotal = observed.AchievementsTotal
+			if observed.AchievementsUnlocked != nil || observed.AchievementsTotal != nil {
+				resp.AchievementProgress.ObservedAt = &observed.ObservedAt
+			}
+		}
+	}
+	if isXbox {
+		resp.Playtime.ObservedHours = ugp.XboxObservedHours
+		if ugp.XboxObservedHours != nil {
+			resp.Playtime.ObservedAt = ugp.XboxPlaytimeAt
+			if status := ugp.XboxMinutesStatus; status != nil {
+				resp.Playtime.Historical = *status != "observed" && *status != "observed_zero"
+			}
+		}
+		resp.AchievementProgress.ObservedUnlocked = ugp.XboxObservedUnlocked
+		resp.AchievementProgress.ObservedTotal = ugp.XboxObservedTotal
+		resp.AchievementProgress.ObservedAt = ugp.XboxAchievementsAt
+	}
+	if isXbox && resp.Playtime.ManualHours == nil &&
+		resp.HoursPlayed != nil && *resp.HoursPlayed == 0 &&
+		(ugp.ObservedProgress == nil || ugp.ObservedProgress.HoursPlayed == nil) {
+		// Old projection rows could carry a default zero even without a measurement.
+		resp.HoursPlayed = nil
 	}
 	if ugp.PlatformRecord != nil {
 		pr := toPlatformResponse(*ugp.PlatformRecord)
@@ -123,11 +171,17 @@ func toUserGamePlatformResponse(ugp models.UserGamePlatform) userGamePlatformRes
 	return resp
 }
 
+type playtimeTotalResponse struct {
+	Hours   *float64 `json:"hours"`
+	Partial bool     `json:"partial"`
+}
+
 // userGameWithPlatformsResponse wraps UserGame but serialises Platforms as DTOs with
-// nested details and exposes a calculated game-level HoursPlayed (sum of platform hours).
+// nested details and exposes the sum of platform hours and its coverage.
 type userGameWithPlatformsResponse struct {
 	models.UserGame
 	HoursPlayed    float64                    `json:"hours_played"`
+	PlaytimeTotal  playtimeTotalResponse      `json:"playtime_total"`
 	Platforms      []userGamePlatformResponse `json:"platforms"`
 	Tags           []tagResponse              `json:"tags"`
 	PoolMembership *string                    `json:"pool_membership,omitempty"`
@@ -135,15 +189,25 @@ type userGameWithPlatformsResponse struct {
 
 func toUserGameWithPlatformsResponse(ug models.UserGame) userGameWithPlatformsResponse {
 	resp := userGameWithPlatformsResponse{UserGame: ug}
-	var totalHours float64
+	known, unknown := false, false
+	seen := make(map[string]bool, len(ug.Platforms))
 	for _, p := range ug.Platforms {
 		platform := toUserGamePlatformResponse(p)
-		if platform.HoursPlayed != nil {
-			totalHours += *platform.HoursPlayed
-		}
 		resp.Platforms = append(resp.Platforms, platform)
+		if seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		if platform.HoursPlayed == nil {
+			unknown = true
+			continue
+		}
+		known = true
+		resp.HoursPlayed += *platform.HoursPlayed
 	}
-	resp.HoursPlayed = totalHours
+	if known {
+		resp.PlaytimeTotal = playtimeTotalResponse{Hours: &resp.HoursPlayed, Partial: unknown}
+	}
 	if resp.Platforms == nil {
 		resp.Platforms = []userGamePlatformResponse{}
 	}
@@ -532,6 +596,7 @@ func (h *UserGamesHandler) HandleGetUserGame(c *echo.Context) error {
 
 // allowedUpdateFields is the set of mutable fields on a user game.
 var allowedUpdateFields = map[string]bool{
+	"if_updated_at":   true,
 	"play_status":     true,
 	"personal_rating": true,
 	"is_loved":        true,
@@ -591,6 +656,14 @@ func (h *UserGamesHandler) HandleUpdateUserGame(c *echo.Context) error {
 
 	// Map allowed JSON keys onto UpdateFieldsParams.
 	p := usergame.UpdateFieldsParams{UserID: userID, UserGameID: id}
+	if v, ok := body["if_updated_at"]; ok {
+		stamp, valid := v.(string)
+		updatedAt, err := time.Parse(time.RFC3339Nano, stamp)
+		if !valid || err != nil || body["play_status"] == nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "if_updated_at requires a timestamp and play_status")
+		}
+		p.IfUpdatedAt = &updatedAt
+	}
 	if v, ok := body["play_status"]; ok {
 		if v == nil {
 			s := ""
@@ -1248,15 +1321,16 @@ type FilterOptionsResponse struct {
 
 // CollectionStatsResponse is the response for GET /api/user-games/stats.
 type CollectionStatsResponse struct {
-	TotalGames       int            `json:"total_games"`
-	CompletionStats  map[string]int `json:"completion_stats"`
-	OwnershipStats   map[string]int `json:"ownership_stats"`
-	PlatformStats    map[string]int `json:"platform_stats"`
-	GenreStats       map[string]int `json:"genre_stats"`
-	PileOfShame      int            `json:"pile_of_shame"`
-	CompletionRate   float64        `json:"completion_rate"`
-	AverageRating    *float64       `json:"average_rating"`
-	TotalHoursPlayed float64        `json:"total_hours_played"`
+	TotalGames       int                   `json:"total_games"`
+	CompletionStats  map[string]int        `json:"completion_stats"`
+	OwnershipStats   map[string]int        `json:"ownership_stats"`
+	PlatformStats    map[string]int        `json:"platform_stats"`
+	GenreStats       map[string]int        `json:"genre_stats"`
+	PileOfShame      int                   `json:"pile_of_shame"`
+	CompletionRate   float64               `json:"completion_rate"`
+	AverageRating    *float64              `json:"average_rating"`
+	TotalHoursPlayed float64               `json:"total_hours_played"`
+	PlaytimeTotal    playtimeTotalResponse `json:"playtime_total"`
 }
 
 // ── Utility helpers ─────────────────────────────────────────────────────
@@ -1676,19 +1750,27 @@ func (h *UserGamesHandler) HandleCollectionStats(c *echo.Context) error {
 		resp.AverageRating = &v
 	}
 
-	// total_hours_played — sum platform hours across all user_game_platforms
-	var totalHours float64
-	err = h.db.NewSelect().
-		TableExpr("user_games AS ug").
-		ColumnExpr("COALESCE(SUM(ugp.hours_played), 0)").
-		Join("LEFT JOIN user_game_platforms AS ugp ON ugp.user_game_id = ug.id").
+	platformHours := withXboxProgressSource(h.db.NewSelect().
+		TableExpr("user_game_platforms AS user_game_platform").
+		Join("JOIN user_games ug ON ug.id=user_game_platform.user_game_id").
+		Join("LEFT JOIN progress_observations observed_progress ON observed_progress.user_game_platform_id=user_game_platform.id").
+		Join("LEFT JOIN progress_manual_overrides manual ON manual.user_game_platform_id=user_game_platform.id")).
+		ColumnExpr(`CASE WHEN (`+hiddenProgressObservation+`) THEN manual.hours_played
+			WHEN user_game_platform.storefront='microsoft-store' AND user_game_platform.external_game_id IS NOT NULL
+				AND observed_progress.hours_played IS NULL AND manual.hours_played IS NULL
+				THEN NULLIF(user_game_platform.hours_played,0)
+			ELSE user_game_platform.hours_played END AS hours`).
 		Where("ug.user_id = ?", userID).
-		Where("ug.is_wishlisted = ?", false).
-		Scan(ctx, &totalHours)
+		Where("ug.is_wishlisted = ?", false)
+	err = h.db.NewSelect().TableExpr("(?) progress", platformHours).
+		ColumnExpr("SUM(hours) AS hours, COUNT(hours) > 0 AND COUNT(hours) < COUNT(*) AS partial").
+		Scan(ctx, &resp.PlaytimeTotal)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "database error")
 	}
-	resp.TotalHoursPlayed = totalHours
+	if resp.PlaytimeTotal.Hours != nil {
+		resp.TotalHoursPlayed = *resp.PlaytimeTotal.Hours
+	}
 
 	return c.JSON(http.StatusOK, resp)
 }

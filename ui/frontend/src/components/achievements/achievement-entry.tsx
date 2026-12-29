@@ -52,8 +52,19 @@ interface AchievementEntryProps {
 }
 
 export function AchievementEntry({ achievement, layout, formatDate }: AchievementEntryProps) {
-  const { title, description, iconUrl, unlocked, unlockedAt, category, group, globalRate } =
-    achievement;
+  const {
+    title,
+    description,
+    iconUrl,
+    unlocked,
+    unlockedAt,
+    category,
+    group,
+    globalRate,
+    secret,
+    gamerscore,
+    rarityCategory,
+  } = achievement;
   return (
     <li
       className={cn(
@@ -74,7 +85,12 @@ export function AchievementEntry({ achievement, layout, formatDate }: Achievemen
           <h3 className="text-sm font-semibold [overflow-wrap:anywhere]">
             {title || achievement.id}
           </h3>
-          {(category || group || globalRate != null) && (
+          {(category ||
+            group ||
+            globalRate != null ||
+            secret ||
+            gamerscore != null ||
+            rarityCategory) && (
             <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
               {category && (
                 <span className={cn('capitalize font-medium', categoryColors[category])}>
@@ -83,6 +99,9 @@ export function AchievementEntry({ achievement, layout, formatDate }: Achievemen
                 </span>
               )}
               {group && <span>{group}</span>}
+              {gamerscore != null && <span>{gamerscore.toLocaleString()} G</span>}
+              {secret && <span>Secret</span>}
+              {rarityCategory && <span className="capitalize">{rarityCategory}</span>}
               {globalRate != null && <span>{globalRate}% worldwide</span>}
             </p>
           )}

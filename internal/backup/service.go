@@ -27,6 +27,9 @@ import (
 // ErrOperationInProgress is returned when a backup or restore operation is already running.
 var ErrOperationInProgress = errors.New("a backup or restore operation is already in progress")
 
+// ErrRestoreDrain means the HTTP admission gate could not be drained before restore.
+var ErrRestoreDrain = errors.New("restore request drain failed")
+
 // ErrNotFound is returned when a requested backup archive does not exist.
 var ErrNotFound = errors.New("backup not found")
 
@@ -74,17 +77,25 @@ func (s *Service) SetDB(db *bun.DB) {
 // CreateBackup creates a backup archive and returns the backup ID.
 // backupType is "manual", "scheduled", or "pre_restore".
 func (s *Service) CreateBackup(backupType string) (string, error) {
-	if !s.mu.TryLock() {
-		return "", ErrOperationInProgress
+	release, err := s.acquireOperation()
+	if err != nil {
+		return "", err
 	}
-	defer s.mu.Unlock()
+	defer release()
+	return s.createBackupLocked(backupType)
+}
 
+// createBackupLocked is called only while the caller owns the operation lease.
+func (s *Service) createBackupLocked(backupType string) (string, error) {
 	conn, err := ParseDatabaseURL(s.databaseURL)
 	if err != nil {
 		return "", fmt.Errorf("create backup: %w", err)
 	}
 
-	id := fmt.Sprintf("nexorious-backup-%s", time.Now().UTC().Format("20060102-150405"))
+	id, err := newBackupID()
+	if err != nil {
+		return "", err
+	}
 
 	tmpDir, err := os.MkdirTemp("", "nexorious-backup-*")
 	if err != nil {
@@ -118,8 +129,14 @@ func (s *Service) CreateBackup(backupType string) (string, error) {
 	var migrationVersion string
 	_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(name), '') FROM bun_migrations").Scan(&migrationVersion) //nolint:errcheck // cosmetic stat; zero value acceptable on error
 
-	dbChecksum, dbSize := checksumFile(dbSQLPath)
-	coverArtChecksum := checksumDir(coverArtDst)
+	dbChecksum, dbSize, err := checksumFile(dbSQLPath)
+	if err != nil {
+		return "", fmt.Errorf("hash database dump: %w", err)
+	}
+	coverArtChecksum, _, _, err := checksumDir(coverArtDst)
+	if err != nil {
+		return "", fmt.Errorf("hash cover art: %w", err)
+	}
 
 	manifest := Manifest{
 		Version:           ManifestVersion,
@@ -148,9 +165,24 @@ func (s *Service) CreateBackup(backupType string) (string, error) {
 	if err := os.MkdirAll(s.backupPath, 0o750); err != nil {
 		return "", fmt.Errorf("create backup path: %w", err)
 	}
-	archivePath := filepath.Join(s.backupPath, id+".tar.gz")
-	if err := createTarGz(archivePath, tmpDir, id); err != nil {
-		return "", fmt.Errorf("create archive: %w", err)
+	var archivePath string
+	for attempt := 0; ; attempt++ {
+		archivePath = filepath.Join(s.backupPath, id+".tar.gz")
+		err := createTarGz(archivePath, tmpDir, id)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errArchiveNameCollision) || attempt == 3 {
+			return "", fmt.Errorf("create archive: %w", err)
+		}
+		nextID, err := newBackupID()
+		if err != nil {
+			return "", err
+		}
+		if err := os.Rename(filepath.Join(tmpDir, id), filepath.Join(tmpDir, nextID)); err != nil {
+			return "", fmt.Errorf("rename private backup staging directory: %w", err)
+		}
+		id = nextID
 	}
 
 	slog.InfoContext(ctx, "backup created", "id", id, "type", backupType, "path", archivePath)
@@ -221,6 +253,18 @@ func (s *Service) GetBackupPath(backupID string) (string, error) {
 
 // DeleteBackup removes a backup archive file.
 func (s *Service) DeleteBackup(backupID string) error {
+	if err := validateBackupID(backupID); err != nil {
+		return err
+	}
+	release, err := s.acquireOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.deleteBackupLocked(backupID)
+}
+
+func (s *Service) deleteBackupLocked(backupID string) error {
 	path, err := s.GetBackupPath(backupID)
 	if err != nil {
 		return err
@@ -238,17 +282,39 @@ func (s *Service) DeleteBackup(backupID string) error {
 // ValidateArchive opens an archive, reads the manifest, checks database.sql exists,
 // and optionally verifies SHA-256 checksums.
 func (s *Service) ValidateArchive(archivePath string, verifyChecksums bool, maxMigrationVersion, minMigrationVersion string) (*Manifest, error) {
+	if verifyChecksums {
+		tmpDir, err := os.MkdirTemp("", "nexorious-verify-*")
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = os.RemoveAll(tmpDir) }()
+		_, manifest, err := prepareVerifiedArchive(archivePath, tmpDir, maxMigrationVersion, minMigrationVersion)
+		return manifest, err
+	}
 	manifest, err := readManifestFromArchive(archivePath)
 	if err != nil {
 		return nil, fmt.Errorf("read manifest: %w", err)
 	}
+	if err := validateManifestCompatibility(manifest, maxMigrationVersion, minMigrationVersion); err != nil {
+		return nil, err
+	}
+	found, err := archiveContainsFile(archivePath, "database.sql")
+	if err != nil {
+		return nil, fmt.Errorf("check archive contents: %w", err)
+	}
+	if !found {
+		return nil, fmt.Errorf("archive does not contain database.sql")
+	}
+	return manifest, nil
+}
 
-	if manifest.Version > MaxManifestVersion {
-		return nil, &IncompatibleBackupError{Msg: fmt.Sprintf("unknown manifest version %d (max supported: %d)", manifest.Version, MaxManifestVersion)}
+func validateManifestCompatibility(manifest *Manifest, maxMigrationVersion, minMigrationVersion string) error {
+	if manifest.Version < 1 || manifest.Version > MaxManifestVersion {
+		return &IncompatibleBackupError{Msg: fmt.Sprintf("unknown manifest version %d (max supported: %d)", manifest.Version, MaxManifestVersion)}
 	}
 
 	if maxMigrationVersion != "" && manifest.MigrationVersion > maxMigrationVersion {
-		return nil, &IncompatibleBackupError{Msg: fmt.Sprintf(
+		return &IncompatibleBackupError{Msg: fmt.Sprintf(
 			"backup was created by a newer version of Nexorious (migration %s); this binary only supports up to migration %s — upgrade before restoring",
 			manifest.MigrationVersion, maxMigrationVersion,
 		)}
@@ -260,28 +326,13 @@ func (s *Service) ValidateArchive(archivePath string, verifyChecksums bool, maxM
 	// it here — before any database mutation. The source must first be upgraded
 	// to v0.17.1 (or use export/import).
 	if minMigrationVersion != "" && manifest.MigrationVersion < minMigrationVersion {
-		return nil, &IncompatibleBackupError{Msg: fmt.Sprintf(
+		return &IncompatibleBackupError{Msg: fmt.Sprintf(
 			"backup predates v0.17.1 (migration %s); restore requires a backup at migration %s or later — upgrade the source instance to v0.17.1 first, or use export/import",
 			manifest.MigrationVersion, minMigrationVersion,
 		)}
 	}
 
-	// Always verify database.sql is present
-	found, err := archiveContainsFile(archivePath, "database.sql")
-	if err != nil {
-		return nil, fmt.Errorf("check archive contents: %w", err)
-	}
-	if !found {
-		return nil, fmt.Errorf("archive does not contain database.sql")
-	}
-
-	if verifyChecksums {
-		if err := verifyArchiveChecksums(archivePath, manifest); err != nil {
-			return nil, fmt.Errorf("checksum verification failed: %w", err)
-		}
-	}
-
-	return manifest, nil
+	return nil
 }
 
 // ArchiveInfo summarizes one candidate backup archive found in the backup
@@ -351,7 +402,7 @@ func (s *Service) ListAvailableArchives(ctx context.Context, maxMigrationVersion
 		case mErr != nil:
 			info.Restorable = false
 			info.Reason = "unreadable manifest"
-		case manifest.Version > MaxManifestVersion:
+		case manifest.Version < 1 || manifest.Version > MaxManifestVersion:
 			info.Restorable = false
 			info.Reason = fmt.Sprintf("unknown manifest version %d (max supported: %d)", manifest.Version, MaxManifestVersion)
 			info.Manifest = manifest
@@ -370,9 +421,8 @@ func (s *Service) ListAvailableArchives(ctx context.Context, maxMigrationVersion
 			)
 			info.Manifest = manifest
 		default:
-			// Final restorability check: database.sql must be present in the
-			// archive. Mirrors the assertion ValidateArchive makes at restore
-			// time, so a Restorable=true entry is a real promise.
+			// Preliminary compatibility check only. Full archive integrity is
+			// verified before restoring; discovery avoids decompressing all files.
 			found, fErr := archiveContainsFile(fullPath, "database.sql")
 			if fErr != nil || !found {
 				info.Restorable = false
@@ -422,6 +472,15 @@ func archiveContainsFile(archivePath, filename string) (bool, error) {
 
 // ApplyRetention deletes backups exceeding the retention policy.
 func (s *Service) ApplyRetention(retentionMode string, retentionValue int) error {
+	release, err := s.acquireOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.applyRetentionLocked(retentionMode, retentionValue)
+}
+
+func (s *Service) applyRetentionLocked(retentionMode string, retentionValue int) error {
 	backups, err := s.ListBackups()
 	if err != nil {
 		return err
@@ -431,7 +490,7 @@ func (s *Service) ApplyRetention(retentionMode string, retentionValue int) error
 
 	for _, b := range backups {
 		if b.BackupType == "pre_restore" && now.Sub(b.CreatedAt) > 7*24*time.Hour {
-			if err := s.DeleteBackup(b.ID); err != nil {
+			if err := s.deleteBackupLocked(b.ID); err != nil {
 				slog.Warn("retention: failed to delete old pre-restore backup", "id", b.ID, logging.KeyErr, err)
 			}
 		}
@@ -447,7 +506,7 @@ func (s *Service) ApplyRetention(retentionMode string, retentionValue int) error
 		cutoff := now.AddDate(0, 0, -retentionValue)
 		for _, b := range backups {
 			if b.BackupType != "pre_restore" && b.CreatedAt.Before(cutoff) {
-				if err := s.DeleteBackup(b.ID); err != nil {
+				if err := s.deleteBackupLocked(b.ID); err != nil {
 					slog.Warn("retention: failed to delete old backup", "id", b.ID, logging.KeyErr, err)
 				}
 			}
@@ -460,7 +519,7 @@ func (s *Service) ApplyRetention(retentionMode string, retentionValue int) error
 			}
 			nonPreRestore++
 			if nonPreRestore > retentionValue {
-				if err := s.DeleteBackup(b.ID); err != nil {
+				if err := s.deleteBackupLocked(b.ID); err != nil {
 					slog.Warn("retention: failed to delete excess backup", "id", b.ID, logging.KeyErr, err)
 				}
 			}
@@ -472,32 +531,48 @@ func (s *Service) ApplyRetention(retentionMode string, retentionValue int) error
 
 // --- Helper functions ---
 
-func checksumFile(path string) (string, int64) {
-	f, err := os.Open(path) //nolint:gosec // path is an internally-derived backup file path, not user input
+func checksumFile(path string) (string, int64, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: checksum input derived from internal backup or recovery paths
 	if err != nil {
-		return "", 0
+		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	size, _ := io.Copy(h, f) //nolint:errcheck // hashing a file; hash.Hash.Write never errors
-	return hex.EncodeToString(h.Sum(nil)), size
+	size, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), size, nil
 }
 
-func checksumDir(dir string) string {
+// Preserve the historical digest: concatenate file contents in WalkDir order.
+func checksumDir(dir string) (string, int, int64, error) {
 	h := sha256.New()
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error { //nolint:errcheck // best-effort directory checksum; non-fatal
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return hex.EncodeToString(h.Sum(nil)), 0, 0, nil
+	} else if err != nil {
+		return "", 0, 0, err
+	}
+	var count int
+	var size int64
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		f, err := os.Open(path) //nolint:gosec // path comes from WalkDir over an internal backup dir, not user input
+		f, err := os.Open(path) //nolint:gosec // G304: checksum input derived from internal backup or recovery paths
 		if err != nil {
 			return err
 		}
 		defer func() { _ = f.Close() }()
-		_, _ = io.Copy(h, f) //nolint:errcheck // hash.Hash.Write never returns an error
+		n, err := io.Copy(h, f)
+		if err != nil {
+			return err
+		}
+		count++
+		size += n
 		return nil
 	})
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), count, size, err
 }
 
 func copyDir(src, dst string) (fileCount int, totalSize int64, err error) {
@@ -552,13 +627,16 @@ func writeTarFile(tw *tar.Writer, srcPath, tarName string) error {
 }
 
 func createTarGz(archivePath, baseDir, dirName string) error {
-	f, err := os.Create(archivePath) //nolint:gosec // archivePath is an internally-derived backup destination under s.backupPath, not user input
-	if err != nil {
+	return publishArchive(archivePath, func(w io.Writer) error {
+		return writeTarGz(w, baseDir, dirName)
+	}, func(path string) error {
+		_, err := (&Service{}).ValidateArchive(path, true, "", "")
 		return err
-	}
-	defer func() { _ = f.Close() }()
+	})
+}
 
-	gw := gzip.NewWriter(f)
+func writeTarGz(w io.Writer, baseDir, dirName string) error {
+	gw := gzip.NewWriter(w)
 	tw := tar.NewWriter(gw)
 
 	srcDir := filepath.Join(baseDir, dirName)
@@ -642,35 +720,70 @@ func readManifestFromArchive(archivePath string) (*Manifest, error) {
 	}
 }
 
-func verifyArchiveChecksums(archivePath string, manifest *Manifest) error {
-	tmpDir, err := os.MkdirTemp("", "nexorious-verify-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
+// prepareVerifiedArchive extracts exactly once into a private directory. The
+// caller restores those same verified files, never a reopened source archive.
+func prepareVerifiedArchive(archivePath, tmpDir, maxMigration, minMigration string) (string, *Manifest, error) {
 	if err := ExtractTarGz(archivePath, tmpDir); err != nil {
-		return fmt.Errorf("extract for verification: %w", err)
+		return "", nil, fmt.Errorf("extract for verification: %w", err)
 	}
 	entries, err := os.ReadDir(tmpDir)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	if len(entries) == 0 {
-		return fmt.Errorf("empty archive")
+	if len(entries) != 1 || !entries[0].IsDir() {
+		return "", nil, fmt.Errorf("archive must contain one backup directory")
 	}
-	backupDir := filepath.Join(tmpDir, entries[0].Name())
-
-	dbChecksum, _ := checksumFile(filepath.Join(backupDir, "database.sql"))
-	expectedDB := strings.TrimPrefix(manifest.DatabaseChecksum, "sha256:")
-	if dbChecksum != expectedDB {
-		return fmt.Errorf("database.sql checksum mismatch: got %s, expected %s", dbChecksum, expectedDB)
+	dir := filepath.Join(tmpDir, entries[0].Name())
+	manifestFile, err := os.Open(filepath.Join(dir, "manifest.json")) //nolint:gosec // G304: fixed manifest filename inside privately extracted and path-validated archive
+	if err != nil {
+		return "", nil, fmt.Errorf("open extracted manifest: %w", err)
 	}
-	coverChecksum := checksumDir(filepath.Join(backupDir, "cover_art"))
-	expectedCover := strings.TrimPrefix(manifest.CoverArtChecksum, "sha256:")
-	if coverChecksum != expectedCover {
-		return fmt.Errorf("cover_art checksum mismatch: got %s, expected %s", coverChecksum, expectedCover)
+	defer func() { _ = manifestFile.Close() }()
+	const maxManifestBytes = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(manifestFile, maxManifestBytes+1))
+	if err != nil {
+		return "", nil, fmt.Errorf("read extracted manifest: %w", err)
 	}
-	return nil
+	if len(data) > maxManifestBytes {
+		return "", nil, fmt.Errorf("manifest exceeds maximum size")
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return "", nil, fmt.Errorf("decode extracted manifest: %w", err)
+	}
+	if err := validateManifestCompatibility(&manifest, maxMigration, minMigration); err != nil {
+		return "", nil, err
+	}
+	if manifest.DatabaseFile != "database.sql" {
+		return "", nil, fmt.Errorf("unsupported database filename %q", manifest.DatabaseFile)
+	}
+	dbChecksum, dbSize, err := checksumFile(filepath.Join(dir, "database.sql"))
+	if err != nil {
+		return "", nil, fmt.Errorf("hash extracted database: %w", err)
+	}
+	if dbSize <= 0 || dbSize != manifest.DatabaseSizeBytes {
+		return "", nil, fmt.Errorf("database.sql size mismatch: got %d, expected %d", dbSize, manifest.DatabaseSizeBytes)
+	}
+	if dbChecksum != strings.TrimPrefix(manifest.DatabaseChecksum, "sha256:") {
+		return "", nil, fmt.Errorf("database.sql checksum mismatch")
+	}
+	coverPath := filepath.Join(dir, "cover_art")
+	if info, err := os.Stat(coverPath); err == nil && !info.IsDir() {
+		return "", nil, fmt.Errorf("cover_art is not a directory")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", nil, err
+	}
+	coverChecksum, coverCount, coverSize, err := checksumDir(coverPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("hash extracted cover art: %w", err)
+	}
+	if coverChecksum != strings.TrimPrefix(manifest.CoverArtChecksum, "sha256:") {
+		return "", nil, fmt.Errorf("cover_art checksum mismatch")
+	}
+	if coverCount != manifest.CoverArtCount || coverSize != manifest.CoverArtSizeBytes {
+		return "", nil, fmt.Errorf("cover_art count or size mismatch")
+	}
+	return dir, &manifest, nil
 }
 
 // maxDecompressedBytes caps the total uncompressed size ExtractTarGz will write,
@@ -697,7 +810,28 @@ func ExtractTarGz(archivePath, destDir string) error {
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			return nil
+			// tar EOF precedes the gzip footer. Read through gzip EOF to
+			// detect truncation/CRC failure; permit conventional zero padding.
+			var padding int64
+			buf := make([]byte, 32*1024)
+			for {
+				n, readErr := gr.Read(buf)
+				padding += int64(n)
+				if padding > 1<<20 {
+					return fmt.Errorf("excessive tar padding")
+				}
+				for _, b := range buf[:n] {
+					if b != 0 {
+						return fmt.Errorf("unexpected data after tar end")
+					}
+				}
+				if readErr == io.EOF {
+					return nil
+				}
+				if readErr != nil {
+					return fmt.Errorf("validate gzip footer: %w", readErr)
+				}
+			}
 		}
 		if err != nil {
 			return err
@@ -716,7 +850,7 @@ func ExtractTarGz(archivePath, destDir string) error {
 			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 				return err
 			}
-			outFile, err := os.Create(target) //nolint:gosec // target validated against destDir above
+			outFile, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // target validated against destDir above
 			if err != nil {
 				return err
 			}
@@ -734,31 +868,40 @@ func ExtractTarGz(archivePath, destDir string) error {
 			if totalWritten > maxDecompressedBytes {
 				return fmt.Errorf("archive exceeds maximum decompressed size of %d bytes", maxDecompressedBytes)
 			}
+		default:
+			return fmt.Errorf("unsupported tar entry type %d", hdr.Typeflag)
 		}
 	}
 }
 
 // RestoreOpts holds callbacks for restore orchestration.
 type RestoreOpts struct {
-	SkipPreRestore  bool
-	SetMaintenance  func(bool)
-	ShutdownPool    func()
-	StopScheduler   func()
-	CloseDB         func() error
-	ReconnectDB     func() (*bun.DB, error)
-	RebuildServices func(db *bun.DB) error
-	ReinitMigrator  func(db *bun.DB) error
-	SetAppState     func(state string)
-	MaxMigration    string
-	MinMigration    string
+	SkipPreRestore   bool
+	BeginMaintenance func() error
+	QuiesceWorkers   func() error
+	ResumeWorkers    func() error
+	SetMaintenance   func(bool)
+	ShutdownPool     func()
+	StopScheduler    func()
+	CloseDB          func() error
+	ReconnectDB      func() (*bun.DB, error)
+	RebuildServices  func(db *bun.DB) error
+	ReinitMigrator   func(db *bun.DB) error
+	SetAppState      func(state string)
+	MaxMigration     string
+	MinMigration     string
 }
 
 // RestoreBackup restores from a stored backup archive.
 func (s *Service) RestoreBackup(backupID string, opts RestoreOpts) error {
-	if !s.mu.TryLock() {
-		return ErrOperationInProgress
+	if err := validateBackupID(backupID); err != nil {
+		return err
 	}
-	defer s.mu.Unlock()
+	release, err := s.acquireOperation()
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	archivePath, err := s.GetBackupPath(backupID)
 	if err != nil {
@@ -767,32 +910,36 @@ func (s *Service) RestoreBackup(backupID string, opts RestoreOpts) error {
 	return s.doRestore(archivePath, backupID, opts)
 }
 
-// RestoreFromUpload validates an uploaded archive, moves it to the backup dir,
+// RestoreFromUpload validates an uploaded archive, publishes a private copy in the backup dir,
 // then restores it. Returns the backup ID assigned to the uploaded archive.
 func (s *Service) RestoreFromUpload(uploadedPath string, opts RestoreOpts) (string, error) {
-	if !s.mu.TryLock() {
-		return "", ErrOperationInProgress
-	}
-	defer s.mu.Unlock()
-
-	_, err := s.ValidateArchive(uploadedPath, true, opts.MaxMigration, opts.MinMigration)
+	release, err := s.acquireOperation()
 	if err != nil {
-		return "", fmt.Errorf("validate uploaded archive: %w", err)
+		return "", err
 	}
+	defer release()
 
-	id := fmt.Sprintf("nexorious-backup-%s", time.Now().UTC().Format("20060102-150405"))
-	destPath := filepath.Join(s.backupPath, id+".tar.gz")
 	if err := os.MkdirAll(s.backupPath, 0o750); err != nil {
 		return "", fmt.Errorf("create backup dir: %w", err)
 	}
-	if err := os.Rename(uploadedPath, destPath); err != nil {
-		if err := copyFile(uploadedPath, destPath); err != nil {
-			return "", fmt.Errorf("move uploaded archive: %w", err)
+	for attempt := 0; attempt < 4; attempt++ {
+		id, err := newBackupID()
+		if err != nil {
+			return "", err
 		}
-		_ = os.Remove(uploadedPath)
+		destPath := filepath.Join(s.backupPath, id+".tar.gz")
+		err = s.publishUploadedArchive(uploadedPath, destPath, opts)
+		if errors.Is(err, errArchiveNameCollision) && attempt < 3 {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("publish uploaded archive: %w", err)
+		}
+		// The upload handler owns and cleans up its temporary source.
+		// Keep it intact until publication succeeds.
+		return id, s.doRestore(destPath, id, opts)
 	}
-
-	return id, s.doRestore(destPath, id, opts)
+	return "", errArchiveNameCollision
 }
 
 // RestoreFromArchive restores from an archive that already lives at its final
@@ -805,14 +952,11 @@ func (s *Service) RestoreFromUpload(uploadedPath string, opts RestoreOpts) (stri
 // Returns a derived backup ID (the archive's filename without the .tar.gz
 // suffix) and any error from the underlying restore.
 func (s *Service) RestoreFromArchive(archivePath string, opts RestoreOpts) (string, error) {
-	if !s.mu.TryLock() {
-		return "", ErrOperationInProgress
+	release, err := s.acquireOperation()
+	if err != nil {
+		return "", err
 	}
-	defer s.mu.Unlock()
-
-	if _, err := s.ValidateArchive(archivePath, true, opts.MaxMigration, opts.MinMigration); err != nil {
-		return "", fmt.Errorf("validate archive: %w", err)
-	}
+	defer release()
 
 	// Derive an ID from the filename for logging/return value. doRestore reads
 	// directly from archivePath, so the file stays where it is.
@@ -820,43 +964,57 @@ func (s *Service) RestoreFromArchive(archivePath string, opts RestoreOpts) (stri
 	return id, s.doRestore(archivePath, id, opts)
 }
 
+// restoreSQLPhaseError covers failures before or during SQL application.
+// A lost connection or process timeout can make the commit result unknown;
+// do not automatically overwrite the database with a second restore.
+type restoreSQLPhaseError struct{ err error }
+
+func (e *restoreSQLPhaseError) Error() string { return e.err.Error() }
+func (e *restoreSQLPhaseError) Unwrap() error { return e.err }
+
 // applyRestoreFromDir applies an already-extracted backup directory to the live
 // database: it terminates existing connections, recreates the public schema,
 // loads the SQL dump, restores cover art, then reconnects the pool and rebuilds
 // dependent services. On success s.db points at the new pool.
 //
-// Cover-art copy failures are best-effort (logged, not returned): the database
-// is the source of truth and is fully restored before cover art, which is
-// re-derivable, so a missing image must not undo an otherwise-good restore.
-//
-// Errors from the DB-critical steps are returned with the failing step named in
-// the wrap; each caller decides how to react — the forward restore path rolls
-// back via handleRestoreFailure, while the rollback path escalates to
-// db_unavailable.
-func (s *Service) applyRestoreFromDir(extractedDir string, conn DBConnParams, opts RestoreOpts) error {
+// Failures after commit are returned to the caller, which must keep the
+// maintenance gate closed. Atomic media promotion follows separately.
+func (s *Service) applyRestoreFromDir(extractedDir string, conn DBConnParams, opts RestoreOpts, journal *RestoreJournal) error {
 	terminateCmd := "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid();"
 	if err := RunPsqlCommand(conn, terminateCmd); err != nil {
-		return fmt.Errorf("terminate connections: %w", err)
-	}
-
-	if err := RunPsqlCommand(conn, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"); err != nil {
-		return fmt.Errorf("drop/recreate schema: %w", err)
+		return &restoreSQLPhaseError{err: fmt.Errorf("terminate connections: %w", err)}
 	}
 
 	sqlFile := filepath.Join(extractedDir, "database.sql")
-	if err := RunPsqlFile(conn, sqlFile); err != nil {
-		return fmt.Errorf("psql restore: %w", err)
+	if journal == nil {
+		// Legacy isolated rollback helper. Forward restores always supply a
+		// durable journal; compensation will use a separate proof in B.3.3.
+		if err := RunPsqlRestore(conn, sqlFile); err != nil {
+			return &restoreSQLPhaseError{err: fmt.Errorf("psql restore transaction: %w", err)}
+		}
+	} else {
+		if err := RunPsqlRestoreWithProof(conn, sqlFile, journal.Proof); err != nil {
+			return &restoreSQLPhaseError{err: fmt.Errorf("psql restore transaction: %w", err)}
+		}
+		if err := s.verifyRestoreCommit(journal.Proof); err != nil {
+			return fmt.Errorf("verify restore commit: %w", err)
+		}
+		if err := s.advanceRestoreJournal(journal, RestorePhaseCommitted); err != nil {
+			return fmt.Errorf("persist committed restore: %w", err)
+		}
 	}
 
 	coverArtSrc := filepath.Join(extractedDir, "cover_art")
 	coverArtDst := filepath.Join(s.storagePath, "cover_art")
 	if err := os.RemoveAll(coverArtDst); err != nil {
-		slog.Warn("restore: failed to remove old cover_art", logging.KeyErr, err)
+		return fmt.Errorf("remove old cover art: %w", err)
 	}
 	if _, err := os.Stat(coverArtSrc); err == nil {
 		if _, _, err := copyDir(coverArtSrc, coverArtDst); err != nil {
-			slog.Warn("restore: failed to restore cover art (best-effort)", logging.KeyErr, err)
+			return fmt.Errorf("restore cover art: %w", err)
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect restored cover art: %w", err)
 	}
 
 	newDB, err := opts.ReconnectDB()
@@ -866,11 +1024,11 @@ func (s *Service) applyRestoreFromDir(extractedDir string, conn DBConnParams, op
 	s.db = newDB
 
 	if err := opts.RebuildServices(newDB); err != nil {
-		slog.Error("restore: rebuild services", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+		return fmt.Errorf("rebuild services: %w", err)
 	}
 
 	if err := opts.ReinitMigrator(newDB); err != nil {
-		slog.Error("restore: reinit migrator", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+		return fmt.Errorf("reinit migrator: %w", err)
 	}
 
 	return nil
@@ -882,49 +1040,150 @@ func (s *Service) doRestore(archivePath, backupID string, opts RestoreOpts) erro
 		return fmt.Errorf("restore: parse DB URL: %w", err)
 	}
 
-	_, err = s.ValidateArchive(archivePath, false, opts.MaxMigration, opts.MinMigration)
+	tmpDir, err := os.MkdirTemp("", "nexorious-restore-*")
+	if err != nil {
+		return fmt.Errorf("create restore staging dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	sourceName, err := s.journalSourceName(archivePath)
+	if err != nil {
+		return err
+	}
+	snapshot := filepath.Join(tmpDir, "source.tar.gz")
+	digest, err := snapshotRestoreArchive(archivePath, snapshot)
+	if err != nil {
+		return fmt.Errorf("snapshot restore source: %w", err)
+	}
+	extraction := filepath.Join(tmpDir, "extracted")
+	if err := os.Mkdir(extraction, 0o700); err != nil {
+		return err
+	}
+	extractedDir, manifest, err := prepareVerifiedArchive(snapshot, extraction, opts.MaxMigration, opts.MinMigration)
 	if err != nil {
 		return fmt.Errorf("restore: validate: %w", err)
 	}
+	proof, err := NewRestoreProof(digest)
+	if err != nil {
+		return err
+	}
+	journal := RestoreJournal{
+		Version:          1,
+		Phase:            RestorePhasePrepared,
+		Proof:            proof,
+		SourceFile:       sourceName,
+		MigrationVersion: manifest.MigrationVersion,
+		Setup:            opts.SkipPreRestore,
+	}
 
+	if !opts.SkipPreRestore && !PgDumpAvailable() {
+		return fmt.Errorf("restore: pre_restore requires pg_dump")
+	}
+
+	if (opts.QuiesceWorkers == nil) != (opts.ResumeWorkers == nil) {
+		return errors.New("restore requires paired worker lifecycle callbacks")
+	}
+
+	// The production HTTP path supplies a request-bound admission/drain
+	// callback. Direct isolated backup tests retain their existing callbacks.
+	if opts.BeginMaintenance != nil {
+		if err := opts.BeginMaintenance(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRestoreDrain, err)
+		}
+	}
 	opts.SetMaintenance(true)
+
+	// The HTTP gate is drained. Stop workers and periodic jobs before taking
+	// the mandatory pre_restore snapshot, not after it.
+	if opts.QuiesceWorkers != nil {
+		if err := opts.QuiesceWorkers(); err != nil {
+			opts.SetAppState("db_unavailable")
+			return fmt.Errorf("restore: quiesce workers: %w", err)
+		}
+	}
+	abortBeforeJournal := func(cause error) error {
+		// No restore SQL or journal has been written. Resume the old worker
+		// generation, but only reopen admission if that succeeds.
+		if opts.ResumeWorkers != nil {
+			if err := opts.ResumeWorkers(); err != nil {
+				opts.SetAppState("db_unavailable")
+				return errors.Join(cause, fmt.Errorf("restore: resume after preflight failure: %w", err))
+			}
+		}
+		opts.SetMaintenance(false)
+		return cause
+	}
+	var preRestoreID string
+	if !opts.SkipPreRestore {
+		pid, err := s.createBackupLocked("pre_restore")
+		if err == nil {
+			var path string
+			path, err = s.GetBackupPath(pid)
+			if err == nil {
+				var manifest *Manifest
+				manifest, err = s.ValidateArchive(path, true, opts.MaxMigration, opts.MinMigration)
+				if err == nil && (pid == backupID || manifest.BackupType != "pre_restore") {
+					err = fmt.Errorf("invalid pre_restore identity or type")
+				}
+			}
+		}
+		if err != nil {
+			return abortBeforeJournal(fmt.Errorf("restore: required pre_restore failed: %w", err))
+		}
+		preRestoreID = pid
+		path, err := s.GetBackupPath(pid)
+		if err != nil {
+			return abortBeforeJournal(err)
+		}
+		hash, _, err := checksumFile(path)
+		if err != nil {
+			return abortBeforeJournal(fmt.Errorf("hash pre_restore: %w", err))
+		}
+		journal.PreRestoreFile = filepath.Base(path)
+		journal.PreRestoreSHA256 = hash
+	}
+
+	if err := writeRestoreJournal(s.backupPath, journal); err != nil {
+		// A journal may already be durable despite a directory sync error.
+		// Do not reopen or proceed until its state is resolved.
+		opts.SetAppState("db_unavailable")
+		return fmt.Errorf("persist prepared restore: %w", err)
+	}
+
 	opts.ShutdownPool()
 	opts.StopScheduler()
 
-	var preRestoreID string
-	if !opts.SkipPreRestore && PgDumpAvailable() {
-		s.mu.Unlock()
-		pid, err := s.CreateBackup("pre_restore")
-		s.mu.Lock()
-		if err != nil {
-			slog.Error("restore: failed to create pre-restore backup", logging.KeyErr, err)
-		} else {
-			preRestoreID = pid
+	if err := opts.CloseDB(); err != nil {
+		opts.SetAppState("db_unavailable")
+		return fmt.Errorf("restore: close DB: %w", err)
+	}
+	if err := s.advanceRestoreJournal(&journal, RestorePhaseApplying); err != nil {
+		opts.SetAppState("db_unavailable")
+		return fmt.Errorf("persist applying restore: %w", err)
+	}
+
+	if err := s.applyRestoreFromDir(extractedDir, conn, opts, &journal); err != nil {
+		// Keep input and pre_restore protected and the journal in its last
+		// durable phase. Do not retry destructive SQL on an unknown result.
+		opts.SetAppState("db_unavailable")
+		slog.Error("restore failed; recovery required", logging.KeyErr, err, "pre_restore_id", preRestoreID)
+		return err
+	}
+	// applyRestoreFromDir already reconnected and reinitialized migrations.
+	if opts.ResumeWorkers != nil {
+		if err := opts.ResumeWorkers(); err != nil {
+			opts.SetAppState("db_unavailable")
+			return fmt.Errorf("restore: resume workers: %w", err)
 		}
 	}
-
-	if err := opts.CloseDB(); err != nil {
-		slog.Error("restore: close DB", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-	}
-
-	tmpDir, err := os.MkdirTemp("", "nexorious-restore-*")
-	if err != nil {
-		return s.handleRestoreFailure(fmt.Errorf("create temp dir: %w", err), preRestoreID, conn, opts)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	if err := ExtractTarGz(archivePath, tmpDir); err != nil {
-		return s.handleRestoreFailure(fmt.Errorf("extract archive: %w", err), preRestoreID, conn, opts)
-	}
-
-	entries, err := os.ReadDir(tmpDir)
-	if err != nil || len(entries) == 0 {
-		return s.handleRestoreFailure(fmt.Errorf("empty or unreadable archive"), preRestoreID, conn, opts)
-	}
-	extractedDir := filepath.Join(tmpDir, entries[0].Name())
-
-	if err := s.applyRestoreFromDir(extractedDir, conn, opts); err != nil {
-		return s.handleRestoreFailure(err, preRestoreID, conn, opts)
+	if err := s.advanceRestoreJournal(&journal, RestorePhaseCompleted); err != nil {
+		opts.SetAppState("db_unavailable")
+		failure := fmt.Errorf("persist completed restore: %w", err)
+		if opts.QuiesceWorkers != nil {
+			if stopErr := opts.QuiesceWorkers(); stopErr != nil {
+				return errors.Join(failure, fmt.Errorf("stop workers after journal failure: %w", stopErr))
+			}
+		}
+		return failure
 	}
 
 	opts.SetMaintenance(false)
@@ -959,20 +1218,17 @@ func (s *Service) handleRestoreFailure(originalErr error, preRestoreID string, c
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	if err := ExtractTarGz(archivePath, tmpDir); err != nil {
-		slog.Error("rollback failed: extract archive", logging.KeyErr, err, "original_err", originalErr)
+	extractedDir, manifest, err := prepareVerifiedArchive(archivePath, tmpDir, opts.MaxMigration, opts.MinMigration)
+	if err == nil && manifest.BackupType != "pre_restore" {
+		err = fmt.Errorf("rollback archive is not pre_restore")
+	}
+	if err != nil {
+		slog.Error("rollback failed: validate archive", logging.KeyErr, err, "original_err", originalErr)
 		opts.SetAppState("db_unavailable")
 		return fmt.Errorf("restore failed AND rollback failed. Original: %w. Rollback: %v", originalErr, err)
 	}
 
-	entries, _ := os.ReadDir(tmpDir) //nolint:errcheck // already in restore-failure path; empty result handled below
-	if len(entries) == 0 {
-		opts.SetAppState("db_unavailable")
-		return fmt.Errorf("restore failed AND rollback failed (empty archive). Original: %w", originalErr)
-	}
-	extractedDir := filepath.Join(tmpDir, entries[0].Name())
-
-	if err := s.applyRestoreFromDir(extractedDir, conn, opts); err != nil {
+	if err := s.applyRestoreFromDir(extractedDir, conn, opts, nil); err != nil {
 		slog.Error("FATAL: rollback restore also failed", "rollback_err", err, "original_err", originalErr,
 			"pre_restore_path", archivePath)
 		opts.SetAppState("db_unavailable")

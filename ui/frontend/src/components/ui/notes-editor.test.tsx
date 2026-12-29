@@ -1,5 +1,6 @@
+import type { Editor } from '@tiptap/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@/test/test-utils';
+import { act, render, screen, waitFor } from '@/test/test-utils';
 import { NotesEditor, NotesViewer } from './notes-editor';
 
 // Mock lucide-react icons to avoid rendering issues
@@ -86,35 +87,43 @@ describe('NotesEditor', () => {
     });
   });
 
-  it('triggers onChange when value prop updates externally', async () => {
-    const handleChange = vi.fn();
-    const initialValue = '<p>Initial</p>';
-    const updatedValue = '<p>Updated</p>';
+  it('loads initial and external HTML silently, including editable changes', async () => {
+    const onChange = vi.fn();
+    const { rerender, container } = render(
+      <NotesEditor
+        value='<p id="old"><strong>Initial</strong><img src="/fixture"></p>'
+        onChange={onChange}
+      />,
+    );
+    expect((await screen.findByText('Initial')).tagName).toBe('STRONG');
+    expect(container.querySelector('.ProseMirror img, #old')).toBeNull();
+    const updated = '<p onclick=""><em>Updated</em><a href="data:,fixture">link</a></p>';
+    rerender(<NotesEditor editable={false} value={updated} onChange={onChange} />);
+    expect((await screen.findByText('Updated')).tagName).toBe('EM');
+    expect(screen.queryByText('Initial')).toBeNull();
+    expect(container.querySelector('.ProseMirror [onclick], .ProseMirror [href]')).toBeNull();
+    rerender(<NotesEditor value={updated} onChange={onChange} />);
+    await waitFor(() =>
+      expect(container.querySelector('.ProseMirror')).toHaveAttribute('contenteditable', 'true'),
+    );
+    expect(onChange).not.toHaveBeenCalled();
+  });
 
-    const { rerender } = render(<NotesEditor value={initialValue} onChange={handleChange} />);
-
-    await waitFor(() => {
-      const editor = document.querySelector('.ProseMirror');
-      expect(editor).toBeInTheDocument();
+  it('filters HTML pasted into the actual ProseMirror view', async () => {
+    const onChange = vi.fn();
+    const { container } = render(<NotesEditor value="<p>Start</p>" onChange={onChange} />);
+    await screen.findByText('Start');
+    const view = container.querySelector<HTMLElement & { editor: Editor }>('.ProseMirror')!.editor
+      .view;
+    act(() => {
+      view.pasteHTML(
+        '<p><strong>pasted</strong><img src="/fixture"><a href="ftp://example.org">link</a></p>',
+        new Event('paste') as ClipboardEvent,
+      );
     });
-
-    // Wait a bit to ensure initial render is complete
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    handleChange.mockClear();
-
-    // Update value externally
-    rerender(<NotesEditor value={updatedValue} onChange={handleChange} />);
-
-    // Wait for the update to propagate
-    await waitFor(() => {
-      expect(handleChange).toHaveBeenCalled();
-    });
-
-    // TipTap's onUpdate fires when setContent is called (line 67)
-    // This means external value updates will trigger onChange
-    // This is the actual behavior of the component
-    expect(handleChange).toHaveBeenCalledWith(updatedValue);
+    expect(container.querySelector('.ProseMirror strong')).toHaveTextContent('pasted');
+    expect(container.querySelector('.ProseMirror img,.ProseMirror [href]')).toBeNull();
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -131,6 +140,16 @@ describe('NotesViewer', () => {
       const wrapper = container.querySelector('.custom-viewer-class');
       expect(wrapper).toBeInTheDocument();
     });
+  });
+
+  it('filters the viewer at mount and on replacement', async () => {
+    const { container, rerender } = render(<NotesViewer content='<p id="old">First</p>' />);
+    await screen.findByText('First');
+    expect(container.querySelector('#old')).toBeNull();
+    rerender(<NotesViewer content='<p><u>Second</u><img src="/fixture"></p>' />);
+    expect((await screen.findByText('Second')).tagName).toBe('U');
+    expect(container.querySelector('img')).toBeNull();
+    expect(screen.queryByText('First')).toBeNull();
   });
 
   it('does not display toolbar buttons', async () => {

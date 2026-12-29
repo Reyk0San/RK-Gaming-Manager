@@ -96,6 +96,14 @@ func runResetPassword(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Keep the backup operation lease for this database command. An
+	// unresolved restoration requires recovery, not normal DB access.
+	releaseStartup, err := acquireStartupRestoreGuard(cmd.Context(), cfg)
+	if err != nil {
+		return err
+	}
+	defer releaseStartup()
+
 	db := openBunDB(cfg.DatabaseURL)
 	defer func() { _ = db.Close() }()
 

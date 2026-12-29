@@ -308,7 +308,7 @@ function PlatformSelectionSection({
 const DEFAULT_PLATFORM_DETAIL: PlatformDetail = {
   ownershipStatus: OwnershipStatus.OWNED,
   acquiredDate: '',
-  hoursPlayed: 0,
+  hoursPlayed: undefined,
 };
 
 /** Human label for a selected row, e.g. "Steam / Windows". */
@@ -566,7 +566,7 @@ function GameConfirmPage() {
               storefront: p.storefront,
               ownershipStatus: detail?.ownershipStatus,
               acquiredDate: detail?.acquiredDate || undefined,
-              hoursPlayed: detail?.hoursPlayed || undefined,
+              hoursPlayed: detail?.hoursPlayed,
             };
           }),
         });

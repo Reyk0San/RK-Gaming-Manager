@@ -3,6 +3,9 @@ package backup
 import (
 	"archive/tar"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -31,7 +34,19 @@ func TestCreateTarGz_ManifestFirst(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(srcDir, "database.sql"), []byte("-- fake dump"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(srcDir, "manifest.json"), []byte(`{"version":1}`), 0o600); err != nil {
+	manifest, err := json.Marshal(Manifest{
+		Version:           ManifestVersion,
+		DatabaseFile:      "database.sql",
+		DatabaseSizeBytes: int64(len("-- fake dump")),
+		DatabaseChecksum:  fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("-- fake dump"))),
+		CoverArtCount:     1,
+		CoverArtSizeBytes: int64(len("fake image bytes")),
+		CoverArtChecksum:  fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("fake image bytes"))),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "manifest.json"), manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
 

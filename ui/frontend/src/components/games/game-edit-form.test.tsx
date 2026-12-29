@@ -1,6 +1,6 @@
+import type { Editor } from '@tiptap/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent } from '@testing-library/react';
-import { render, screen, waitFor, within } from '@/test/test-utils';
+import { act, render, screen, waitFor, within } from '@/test/test-utils';
 import userEvent from '@testing-library/user-event';
 import { GameEditForm } from './game-edit-form';
 import { PlayStatus, OwnershipStatus } from '@/types';
@@ -155,6 +155,94 @@ describe('GameEditForm', () => {
     state.tags = [];
   });
 
+  const historical = {
+    ...mockGame,
+    personal_notes: '<p id="old"><strong>Legacy</strong><img src="/fixture"></p>',
+  };
+  async function editorFor(container: HTMLElement) {
+    await waitFor(() => expect(container.querySelector('.ProseMirror')).toBeInTheDocument());
+    return container.querySelector<HTMLElement & { editor: Editor }>('.ProseMirror')!.editor;
+  }
+
+  it('omits historical notes when only another field changes', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<GameEditForm game={historical} />);
+    await screen.findByText('Legacy');
+    expect(container.querySelector('.ProseMirror img, #old')).toBeNull();
+    expect(hooks.updateGame).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('checkbox', { name: /mark as loved/i }));
+    await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+    expect(hooks.updateGame.mock.calls[0][0].data).toMatchObject({ isLoved: true });
+    expect(hooks.updateGame.mock.calls[0][0].data).not.toHaveProperty('personalNotes');
+    expect(historical.personal_notes).toContain('<img');
+  });
+
+  it.each(['create', 'edit', 'delete', 'undo', 'redo'])(
+    'only sends intended changes on %s',
+    async (mode) => {
+      const user = userEvent.setup();
+      const { container } = render(
+        <GameEditForm
+          game={mode === 'create' ? { ...mockGame, personal_notes: undefined } : historical}
+        />,
+      );
+      const editor = await editorFor(container);
+      act(() => {
+        if (mode === 'delete') editor.commands.clearContent();
+        else editor.commands.insertContent('<em>Edited</em>');
+      });
+      if (mode === 'undo' || mode === 'redo') {
+        act(() => {
+          editor.commands.undo();
+        });
+        expect(editor.getText()).toBe('Legacy');
+      }
+      if (mode === 'redo') {
+        act(() => {
+          editor.commands.redo();
+        });
+        expect(editor.getText()).toContain('Edited');
+      }
+      await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+      const data = hooks.updateGame.mock.calls[0][0].data;
+      if (mode === 'undo') expect(data).not.toHaveProperty('personalNotes');
+      else if (mode === 'delete') expect(data.personalNotes).toBe('');
+      else {
+        expect(data.personalNotes).toContain('<em>Edited</em>');
+        expect(data.personalNotes).not.toContain('<img');
+        if (mode === 'edit') expect(data.personalNotes).toContain('Legacy');
+      }
+    },
+  );
+
+  it('discards cancelled drafts and isolates selection changes', async () => {
+    const user = userEvent.setup();
+    const { container, unmount } = render(<GameEditForm game={historical} />);
+    const editor = await editorFor(container);
+    act(() => {
+      editor.commands.insertContent('Draft');
+    });
+    await user.click(screen.getAllByRole('button', { name: /cancel/i })[0]);
+    unmount();
+    expect(hooks.updateGame).not.toHaveBeenCalled();
+    const reopened = render(<GameEditForm game={historical} />);
+    await screen.findByText('Legacy');
+    expect(reopened.container.querySelector('.ProseMirror')).not.toHaveTextContent('Draft');
+    const next = await editorFor(reopened.container);
+    act(() => {
+      next.commands.insertContent('Draft');
+    });
+    reopened.rerender(
+      <GameEditForm
+        game={{ ...mockGame, id: 'second' as UserGameId, personal_notes: '<p>Second</p>' }}
+      />,
+    );
+    await screen.findByText('Second');
+    expect(reopened.container.querySelector('.ProseMirror')).not.toHaveTextContent('Draft');
+    await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+    expect(hooks.updateGame.mock.calls[0][0].data).not.toHaveProperty('personalNotes');
+  });
+
   it('renders the form with game title', async () => {
     render(<GameEditForm game={mockGame} />);
 
@@ -177,7 +265,9 @@ describe('GameEditForm', () => {
 
     // Hours played is now shown as aggregate total, not as an editable input
     // The per-platform playtime inputs are in the Platforms section
-    expect(screen.getByText('10h total')).toBeInTheDocument();
+    expect(
+      within(screen.getByText('Total Hours Played').parentElement!).getByText('10 h'),
+    ).toBeInTheDocument();
   });
 
   it('renders acquired date input per platform with current value', () => {
@@ -300,12 +390,14 @@ describe('GameEditForm', () => {
 
     expect(screen.getByText('Manual', { exact: true })).toBeVisible();
     expect(
-      within(screen.getByText('Steam playtime').parentElement!).getByText('36h'),
+      within(screen.getByText('Steam playtime').parentElement!).getByText('36 h'),
     ).toBeVisible();
-    expect(screen.getByText('Last playtime sync')).toBeVisible();
+    expect(screen.getByText('Last playtime observation')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Use Steam playtime' }));
-    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
-    expect(screen.getByRole('spinbutton', { name: /hours played on/i })).toHaveValue(36);
+    expect(
+      within(screen.getByText('Effective playtime').parentElement!).getByText('36 h'),
+    ).toBeVisible();
+    expect(screen.getByRole('spinbutton', { name: /hours played on/i })).toHaveValue(null);
     expect(hooks.updatePlatform).not.toHaveBeenCalled();
     await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
     await waitFor(() =>
@@ -318,34 +410,93 @@ describe('GameEditForm', () => {
     );
   });
 
-  it('lets an automatic Steam game be overridden with zero', async () => {
+  it.each(['steam', 'playstation-store', 'microsoft-store'])(
+    'saves an explicit zero for %s',
+    async (storefront) => {
+      const user = userEvent.setup();
+      const game = {
+        ...mockGame,
+        platforms: [
+          {
+            ...mockGame.platforms[0],
+            storefront,
+            hours_played: 36,
+            playtime: { manual_hours: null, observed_hours: 36, observed_at: null },
+          },
+        ],
+      };
+      render(<GameEditForm game={game} />);
+
+      expect(screen.queryByText('Manual playtime')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
+      const input = screen.getByRole('spinbutton', { name: /hours played on/i });
+      await user.clear(input);
+      await user.type(input, '0');
+      expect(
+        within(screen.getByText('Manual playtime').parentElement!).getByText('0 h'),
+      ).toBeVisible();
+      await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+      await waitFor(() =>
+        expect(hooks.updatePlatform).toHaveBeenCalledWith(
+          expect.objectContaining({
+            platformAssociationId: 'ugp-1',
+            data: expect.objectContaining({ hoursPlayed: 0 }),
+          }),
+        ),
+      );
+    },
+  );
+
+  it('stages independent Xbox achievement edits and rejects an inconsistent effective total', async () => {
     const user = userEvent.setup();
-    const game = {
+    const game: UserGame = {
       ...mockGame,
       platforms: [
         {
           ...mockGame.platforms[0],
-          hours_played: 36,
-          playtime: { manual_hours: null, observed_hours: 36, observed_at: null },
+          storefront: 'microsoft-store',
+          external_game_id: 'back-4-blood',
+          hours_played: 18.62,
+          achievements_unlocked: 15,
+          achievements_total: 93,
+          achievement_progress: {
+            manual_unlocked: null,
+            manual_total: 93,
+            observed_unlocked: 15,
+            observed_total: 100,
+            observed_at: '2026-10-29T12:00:00Z',
+            manual_updated_at: null,
+          },
         },
       ],
     };
     render(<GameEditForm game={game} />);
-
-    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
-    fireEvent.change(screen.getByRole('spinbutton', { name: /hours played on/i }), {
-      target: { value: '0' },
-    });
-    expect(
-      within(screen.getByText('Manual playtime').parentElement!).getByText('0h'),
-    ).toBeVisible();
-    await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+    const unlocked = screen.getByRole('spinbutton', { name: 'Unlocked achievements override' });
+    const save = screen.getAllByRole('button', { name: /save changes/i })[0];
+    expect(screen.getAllByText('18 h 37 min')).not.toHaveLength(0);
+    await user.type(unlocked, '1.5');
+    expect(unlocked).toHaveAttribute('aria-invalid', 'true');
+    expect(save).toBeDisabled();
+    await user.clear(unlocked);
+    await user.type(unlocked, '94');
+    expect(save).toBeDisabled();
+    await user.clear(unlocked);
+    await user.type(unlocked, '0');
+    await user.click(
+      screen.getByRole('button', { name: 'Restore automatic value for total achievements' }),
+    );
+    expect(save).toBeEnabled();
+    await user.click(save);
     await waitFor(() =>
       expect(hooks.updatePlatform).toHaveBeenCalledWith(
         expect.objectContaining({
           platformAssociationId: 'ugp-1',
-          data: expect.objectContaining({ hoursPlayed: 0 }),
+          data: expect.objectContaining({
+            achievementsUnlocked: 0,
+            achievementsTotal: undefined,
+            clearAchievementsUnlockedOverride: undefined,
+            clearAchievementsTotalOverride: true,
+          }),
         }),
       ),
     );

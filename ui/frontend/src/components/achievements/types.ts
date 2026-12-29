@@ -1,5 +1,6 @@
-export type AchievementStatus = 'all' | 'unlocked' | 'locked';
-export type AchievementSort = 'name' | 'date' | 'status' | 'category';
+export type AchievementStatus = 'all' | 'unlocked' | 'locked' | 'secret';
+export type AchievementSort =
+  'name' | 'date' | 'status' | 'category' | 'provider' | 'gamerscore' | 'rarity';
 
 export interface AchievementChoice {
   id: string;
@@ -22,6 +23,9 @@ export interface Achievement {
   category?: string;
   group?: string;
   globalRate?: number | null;
+  secret?: boolean;
+  gamerscore?: number | null;
+  rarityCategory?: string;
 }
 
 export interface AchievementQuery {
@@ -45,6 +49,17 @@ export interface AchievementPage {
   hasMore: boolean;
   counts?: AchievementCategoryCount[];
   officialPercent?: number | null;
+  xbox?: {
+    historical: boolean;
+    syncEnabled: boolean;
+    hasRarity: boolean;
+    earnedScore: number | null;
+    totalScore: number | null;
+    manualUnlocked: number | null;
+    manualTotal: number | null;
+    effectiveUnlocked: number | null;
+    effectiveTotal: number | null;
+  };
   set?: string;
   sets?: AchievementChoice[];
   groups?: AchievementChoice[];

@@ -59,6 +59,7 @@ func RunPgDump(conn DBConnParams, outputPath string) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "pg_dump", //nolint:gosec // fixed binary; only validated DB-connection flag values are interpolated, not the command
 		"--format=plain", "--no-owner", "--no-acl",
+		"--exclude-schema=_rk_restore_control",
 		"--host="+conn.Host, "--port="+conn.Port,
 		"--username="+conn.User, "--dbname="+conn.DBName,
 		"--file="+outputPath,
@@ -71,18 +72,40 @@ func RunPgDump(conn DBConnParams, outputPath string) error {
 	return nil
 }
 
+// RunPsqlFile runs a plain SQL script with fail-fast transaction semantics.
 func RunPsqlFile(conn DBConnParams, sqlFilePath string) error {
+	return runPsqlScript(conn, sqlFilePath, "", "")
+}
+
+// RunPsqlRestore resets public and loads the pg_dump script on the same
+// connection and in the same transaction. The function variable is the
+// existing command-injection pattern used by restore failure tests.
+var RunPsqlRestore = func(conn DBConnParams, sqlFilePath string) error {
+	return runPsqlScript(conn, sqlFilePath, restoreResetPublicSQL, restoreAuthInvalidationSQL)
+}
+
+const restoreResetPublicSQL = "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+
+func runPsqlScript(conn DBConnParams, sqlFilePath, prefix, suffix string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "psql", //nolint:gosec // fixed binary; only validated DB-connection flag values are interpolated, not the command
-		"--host="+conn.Host, "--port="+conn.Port,
-		"--username="+conn.User, "--dbname="+conn.DBName,
-		"--file="+sqlFilePath,
-	)
+	args := []string{
+		"--no-psqlrc", "--set=ON_ERROR_STOP=1", "--single-transaction",
+		"--host=" + conn.Host, "--port=" + conn.Port,
+		"--username=" + conn.User, "--dbname=" + conn.DBName,
+	}
+	if prefix != "" {
+		args = append(args, "--command="+prefix)
+	}
+	args = append(args, "--file="+sqlFilePath)
+	if suffix != "" {
+		args = append(args, "--command="+suffix)
+	}
+	cmd := exec.CommandContext(ctx, "psql", args...) //nolint:gosec // fixed binary and internally derived arguments
 	cmd.Env = append(cmd.Environ(), "PGPASSWORD="+conn.Password)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("psql restore failed: %w\noutput: %s", err, output)
+		return fmt.Errorf("psql transaction failed: %w\noutput: %s", err, output)
 	}
 	return nil
 }
@@ -93,6 +116,7 @@ var RunPsqlCommand = func(conn DBConnParams, command string) error {
 	cmd := exec.CommandContext(ctx, "psql", //nolint:gosec // fixed binary; only validated DB-connection flag values are interpolated, not the command
 		"--host="+conn.Host, "--port="+conn.Port,
 		"--username="+conn.User, "--dbname="+conn.DBName,
+		"--no-psqlrc", "--set=ON_ERROR_STOP=1",
 		"--command="+command,
 	)
 	cmd.Env = append(cmd.Environ(), "PGPASSWORD="+conn.Password)

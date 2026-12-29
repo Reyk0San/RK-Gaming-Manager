@@ -25,12 +25,18 @@ func (MetadataFetchArgs) Kind() string { return "metadata_fetch" }
 // sync without delaying in-flight sync jobs, and transient IGDB failures are
 // retried with backoff before giving up.
 func (MetadataFetchArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{MaxAttempts: 3, Priority: 2}
+	return river.InsertOpts{
+		MaxAttempts: 3,
+		Priority:    2,
+		// Global catalog metadata is shared. River deduplicates active jobs
+		// and uses its completed-job retention window as a cooldown.
+		UniqueOpts: river.UniqueOpts{ByArgs: true},
+	}
 }
 
 // MetadataFetchWorker performs a single-game IGDB metadata fetch with no
 // jobs/job_items tracking layer. It is triggered at the end of sync Stage 3 for
-// games that have no metadata yet. Fire-and-forget: success logs at debug,
+// games that have incomplete metadata, and by Xbox import and repair. Fire-and-forget: success logs at debug,
 // exhausted retries log at error, and the periodic bulk refresh remains the
 // safety net for anything this misses.
 type MetadataFetchWorker struct {

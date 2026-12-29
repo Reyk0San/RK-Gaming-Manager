@@ -1,4 +1,4 @@
-import { PlayStatus } from '@/types';
+import { PlayStatus, type UserGame } from '@/types';
 
 // Canonical badge background colour per play status. Single source of truth for
 // the game list, the game card, and the dashboard status breakdown.
@@ -24,3 +24,17 @@ export const statusLabels: Record<PlayStatus, string> = {
   [PlayStatus.DROPPED]: 'Dropped',
   [PlayStatus.REPLAY]: 'Replay',
 };
+
+export function xboxProgressReason(game: Pick<UserGame, 'platforms' | 'play_status'>) {
+  if (game.play_status !== PlayStatus.NOT_STARTED) return null;
+  const xbox = game.platforms.filter(
+    (p) => p.storefront === 'microsoft-store' && p.external_game_id != null,
+  );
+  if (xbox.some((p) => (p.achievement_progress?.observed_unlocked ?? 0) > 0)) {
+    return 'Xbox Network recorded unlocked achievements.';
+  }
+  if (xbox.some((p) => (p.playtime?.observed_hours ?? 0) > 0)) {
+    return 'Xbox Network recorded playtime.';
+  }
+  return null;
+}

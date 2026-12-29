@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { isNoteLink, sanitizePersonalNotes } from '@/lib/sanitize-personal-notes';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { cn } from '@/lib/utils';
@@ -18,11 +20,16 @@ import {
 
 export interface NotesEditorProps {
   value?: string;
-  onChange?: (value: string) => void;
+  onChange?: (value: string, changed: boolean) => void;
   placeholder?: string;
   editable?: boolean;
   className?: string;
 }
+
+const notesKit = StarterKit.configure({
+  heading: { levels: [1, 2, 3] },
+  link: { isAllowedUri: (url, { defaultValidate }) => defaultValidate(url) && isNoteLink(url) },
+});
 
 export function NotesEditor({
   value = '',
@@ -31,21 +38,21 @@ export function NotesEditor({
   editable = true,
   className,
 }: NotesEditorProps) {
+  const safeValue = React.useMemo(() => sanitizePersonalNotes(value), [value]);
+  const lastValue = React.useRef(value);
+  const original = React.useRef<{ doc: ProseMirrorNode; value: string } | null>(null);
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({
-        heading: {
-          levels: [1, 2, 3],
-        },
-      }),
+      notesKit,
       Placeholder.configure({
         placeholder,
       }),
     ],
-    content: value,
+    content: safeValue,
     editable,
     immediatelyRender: false,
     editorProps: {
+      transformPastedHTML: sanitizePersonalNotes,
       attributes: {
         class: cn(
           'prose prose-sm dark:prose-invert max-w-none focus:outline-none min-h-[150px] p-3',
@@ -53,23 +60,30 @@ export function NotesEditor({
         ),
       },
     },
-    onUpdate: ({ editor }) => {
-      const html = editor.getHTML();
-      onChange?.(html);
+    onUpdate: ({ editor, transaction }) => {
+      if (!transaction.docChanged) return;
+      original.current ??= { doc: transaction.before, value: lastValue.current };
+      const html = editor.isEmpty ? '' : sanitizePersonalNotes(editor.getHTML());
+      const changed = !original.current.doc.eq(editor.state.doc);
+      // Undo restores the original prop, even when its raw HTML differs from the safe DOM.
+      lastValue.current = changed ? html : original.current.value;
+      onChange?.(html, changed);
     },
   });
 
   // Sync content when value prop changes externally
   React.useEffect(() => {
-    if (editor && value !== editor.getHTML()) {
-      editor.commands.setContent(value);
-    }
-  }, [editor, value]);
+    // Ignore the parent echo of our own edit to preserve selection and undo.
+    if (!editor || value === lastValue.current) return;
+    lastValue.current = value;
+    editor.commands.setContent(safeValue, { emitUpdate: false });
+    original.current = { doc: editor.state.doc, value };
+  }, [editor, value, safeValue]);
 
   // Update editable state
   React.useEffect(() => {
     if (editor && editor.isEditable !== editable) {
-      editor.setEditable(editable);
+      editor.setEditable(editable, false);
     }
   }, [editor, editable]);
 
@@ -192,12 +206,14 @@ function ToolbarButton({ onClick, active, title, children }: ToolbarButtonProps)
 
 // Read-only viewer for displaying rich text content
 export function NotesViewer({ content, className }: { content: string; className?: string }) {
+  const safeContent = React.useMemo(() => sanitizePersonalNotes(content), [content]);
   const editor = useEditor({
-    extensions: [StarterKit],
-    content,
+    extensions: [notesKit],
+    content: safeContent,
     editable: false,
     immediatelyRender: false,
     editorProps: {
+      transformPastedHTML: sanitizePersonalNotes,
       attributes: {
         class: cn(
           'prose prose-sm dark:prose-invert max-w-none',
@@ -209,10 +225,10 @@ export function NotesViewer({ content, className }: { content: string; className
 
   // Sync content when it changes
   React.useEffect(() => {
-    if (editor && content !== editor.getHTML()) {
-      editor.commands.setContent(content);
+    if (editor && safeContent !== editor.getHTML()) {
+      editor.commands.setContent(safeContent, { emitUpdate: false });
     }
-  }, [editor, content]);
+  }, [editor, safeContent]);
 
   if (!editor) {
     return null;

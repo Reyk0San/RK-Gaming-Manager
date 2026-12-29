@@ -28,10 +28,21 @@ import {
   useCreateTag,
   useDateFormat,
 } from '@/hooks';
-import { formatHoursPlayed, resolveImageUrl, toDateInputValue } from '@/lib/game-utils';
-import { planPlatformChanges, type PlatformDetailState } from './platform-reconcile';
+import {
+  formatPlaytimeTotal,
+  progressSourceLabel,
+  resolveImageUrl,
+  summarizePlaytime,
+  toDateInputValue,
+} from '@/lib/game-utils';
+import {
+  parseAchievementDraft,
+  planPlatformChanges,
+  type PlatformDetailState,
+} from './platform-reconcile';
 import { PlatformDetailFields } from './platform-detail-fields';
 import { PlatformPlaytime } from './platform-playtime';
+import { PlatformAchievementCounter } from './platform-achievement-editor';
 import { PlayStatus, OwnershipStatus } from '@/types';
 import type { Tag, UserGame } from '@/types';
 import { ArrowLeft, Save, Loader2, Heart } from 'lucide-react';
@@ -52,7 +63,17 @@ export interface GameEditFormProps {
   game: UserGame;
 }
 
+type AchievementDraft = Partial<Record<'unlocked' | 'total', string | null>>;
+
+function parseOverride(value: string | null | undefined) {
+  return typeof value === 'string' ? parseAchievementDraft(value) : value;
+}
+
 export function GameEditForm({ game }: GameEditFormProps) {
+  return <GameEditFields key={game.id} game={game} />;
+}
+
+function GameEditFields({ game }: GameEditFormProps) {
   const navigate = useNavigate();
   const { formatDateTime } = useDateFormat();
 
@@ -64,8 +85,19 @@ export function GameEditForm({ game }: GameEditFormProps) {
   const [hoursOverrides, setHoursOverrides] = useState<Record<string, number | null | undefined>>(
     {},
   );
-  const changeHoursOverride = (key: string, value: number | null) => {
+  const changeHoursOverride = (key: string, value: number | null | undefined) => {
     setHoursOverrides((previous) => ({ ...previous, [key]: value }));
+  };
+  const [achievementDrafts, setAchievementDrafts] = useState<Record<string, AchievementDraft>>({});
+  const changeAchievement = (
+    key: string,
+    field: keyof AchievementDraft,
+    value: string | null | undefined,
+  ) => {
+    setAchievementDrafts((previous) => ({
+      ...previous,
+      [key]: { ...previous[key], [field]: value },
+    }));
   };
   const [platformOwnership, setPlatformOwnership] = useState<
     Record<
@@ -86,7 +118,8 @@ export function GameEditForm({ game }: GameEditFormProps) {
       ]),
     ),
   );
-  const [personalNotes, setPersonalNotes] = useState(game.personal_notes ?? '');
+  // Undefined omits the original note from PUT. An empty draft is an explicit deletion.
+  const [noteDraft, setNoteDraft] = useState<string>();
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>(game.tags?.map((t) => t.id) ?? []);
   const [createdTags, setCreatedTags] = useState<Tag[]>([]);
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformSelection[]>(
@@ -132,17 +165,42 @@ export function GameEditForm({ game }: GameEditFormProps) {
     const ownership = platformOwnership[s.key];
     return {
       hoursOverride: hoursOverrides[s.key],
+      unlockedOverride: parseOverride(achievementDrafts[s.key]?.unlocked),
+      totalOverride: parseOverride(achievementDrafts[s.key]?.total),
       hoursPlayed:
         hoursOverrides[s.key] === null
-          ? (persisted?.playtime?.observed_hours ?? 0)
-          : (hoursOverrides[s.key] ?? persisted?.hours_played ?? 0),
+          ? (persisted?.playtime?.observed_hours ?? null)
+          : (hoursOverrides[s.key] ?? persisted?.hours_played ?? null),
       ownershipStatus:
         ownership?.ownershipStatus ?? persisted?.ownership_status ?? OwnershipStatus.OWNED,
       acquiredDate: ownership?.acquiredDate ?? toDateInputValue(persisted?.acquired_date),
     };
   };
 
-  const totalHoursPlayed = activeSelections.reduce((sum, s) => sum + detailFor(s).hoursPlayed, 0);
+  const totalPlaytime = summarizePlaytime(
+    activeSelections.map((s) => ({ id: s.id ?? s.key, hours: detailFor(s).hoursPlayed })),
+  );
+
+  const invalidAchievements = activeSelections.some((s) => {
+    const draft = achievementDrafts[s.key];
+    if (!draft || (draft.unlocked === undefined && draft.total === undefined)) return false;
+    const { unlockedOverride, totalOverride } = detailFor(s);
+    if (
+      (typeof draft.unlocked === 'string' && unlockedOverride === undefined) ||
+      (typeof draft.total === 'string' && totalOverride === undefined)
+    )
+      return true;
+    const persisted = game.platforms.find((p) => p.id === s.id);
+    const unlocked =
+      unlockedOverride === null
+        ? persisted?.achievement_progress?.observed_unlocked
+        : (unlockedOverride ?? persisted?.achievements_unlocked);
+    const total =
+      totalOverride === null
+        ? persisted?.achievement_progress?.observed_total
+        : (totalOverride ?? persisted?.achievements_total);
+    return unlocked != null && total != null && unlocked > total;
+  });
 
   const allTags = useMemo(() => {
     const byId = new Map<string, Tag>();
@@ -153,6 +211,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
   const tagNameById = useMemo(() => new Map(allTags.map((t) => [t.id, t.name])), [allTags]);
 
   const handleSave = async () => {
+    if (invalidAchievements) return;
     try {
       // 1. Update basic game properties (no longer updating hours_played or ownership - it's per platform now)
       await updateGame.mutateAsync({
@@ -161,7 +220,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
           playStatus: playStatus === game.play_status ? undefined : playStatus,
           personalRating,
           isLoved,
-          personalNotes: personalNotes || undefined,
+          ...(noteDraft !== undefined && { personalNotes: noteDraft }),
         },
       });
 
@@ -185,6 +244,8 @@ export function GameEditForm({ game }: GameEditFormProps) {
             platform: add.platform,
             storefront: add.storefront,
             hoursPlayed: add.hoursPlayed,
+            achievementsUnlocked: add.achievementsUnlocked,
+            achievementsTotal: add.achievementsTotal,
             ownershipStatus: add.ownershipStatus,
             acquiredDate: add.acquiredDate,
           },
@@ -207,6 +268,10 @@ export function GameEditForm({ game }: GameEditFormProps) {
             storefront: update.storefront,
             hoursPlayed: update.hoursPlayed,
             clearHoursOverride: update.clearHoursOverride,
+            achievementsUnlocked: update.achievementsUnlocked,
+            achievementsTotal: update.achievementsTotal,
+            clearAchievementsUnlockedOverride: update.clearAchievementsUnlockedOverride,
+            clearAchievementsTotalOverride: update.clearAchievementsTotalOverride,
             ownershipStatus: update.ownershipStatus,
             acquiredDate: update.acquiredDate,
           },
@@ -253,7 +318,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
           <ArrowLeft className="mr-2 h-4 w-4" />
           Cancel
         </Button>
-        <Button onClick={handleSave} disabled={isSaving}>
+        <Button onClick={handleSave} disabled={isSaving || invalidAchievements}>
           {isSaving ? (
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           ) : (
@@ -354,7 +419,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
             <p className="text-sm text-muted-foreground">
               Playtime and ownership are tracked per platform below.
             </p>
-            <p className="text-lg font-medium">{formatHoursPlayed(totalHoursPlayed)} total</p>
+            <p className="text-lg font-medium">{formatPlaytimeTotal(totalPlaytime)}</p>
           </div>
         </CardContent>
       </Card>
@@ -390,12 +455,26 @@ export function GameEditForm({ game }: GameEditFormProps) {
                         : platform.display_name
                       : s.platform;
                     const detail = detailFor(s);
+                    const achievementProgress = persisted?.achievement_progress;
+                    const source =
+                      progressSourceLabel({
+                        storefront: s.storefront,
+                        storefront_details: storefront,
+                      }) ?? 'Automatic observation';
 
                     return (
                       <PlatformDetailFields
                         key={s.key}
                         label={label}
-                        value={detail}
+                        value={{
+                          ...detail,
+                          hoursPlayed:
+                            detail.hoursOverride === null
+                              ? undefined
+                              : (detail.hoursOverride ??
+                                persisted?.playtime?.manual_hours ??
+                                undefined),
+                        }}
                         disabled={isSaving}
                         onHoursChange={(hours) => changeHoursOverride(s.key, hours)}
                         onChange={(next) => {
@@ -414,6 +493,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
                               ...persisted,
                               hours_played: detail.hoursPlayed,
                               playtime: {
+                                ...persisted.playtime,
                                 manual_hours:
                                   detail.hoursOverride === undefined
                                     ? (persisted.playtime?.manual_hours ?? null)
@@ -427,6 +507,31 @@ export function GameEditForm({ game }: GameEditFormProps) {
                             disabled={isSaving}
                           />
                         )}
+                        <fieldset className="mt-4 min-w-0 space-y-3">
+                          <legend className="text-sm font-medium">Achievement counters</legend>
+                          <div className="grid gap-3 md:grid-cols-2">
+                            <PlatformAchievementCounter
+                              label="Unlocked achievements"
+                              source={source}
+                              manual={achievementProgress?.manual_unlocked}
+                              effective={persisted?.achievements_unlocked}
+                              observed={achievementProgress?.observed_unlocked}
+                              draft={achievementDrafts[s.key]?.unlocked}
+                              disabled={isSaving}
+                              onChange={(value) => changeAchievement(s.key, 'unlocked', value)}
+                            />
+                            <PlatformAchievementCounter
+                              label="Total achievements"
+                              source={source}
+                              manual={achievementProgress?.manual_total}
+                              effective={persisted?.achievements_total}
+                              observed={achievementProgress?.observed_total}
+                              draft={achievementDrafts[s.key]?.total}
+                              disabled={isSaving}
+                              onChange={(value) => changeAchievement(s.key, 'total', value)}
+                            />
+                          </div>
+                        </fieldset>
                       </PlatformDetailFields>
                     );
                   })}
@@ -465,19 +570,25 @@ export function GameEditForm({ game }: GameEditFormProps) {
         </CardHeader>
         <CardContent>
           <NotesEditor
-            value={personalNotes}
-            onChange={setPersonalNotes}
+            value={noteDraft ?? game.personal_notes ?? ''}
+            onChange={(html, changed) => setNoteDraft(changed ? html : undefined)}
             placeholder="Add your personal notes about this game..."
           />
         </CardContent>
       </Card>
 
       {/* Bottom Actions */}
+      {invalidAchievements && (
+        <p role="alert" className="text-sm text-destructive">
+          Enter non-negative whole achievement counts and keep unlocked achievements within the
+          effective total.
+        </p>
+      )}
       <div className="flex items-center justify-end gap-4">
         <Button variant="outline" onClick={handleCancel}>
           Cancel
         </Button>
-        <Button onClick={handleSave} disabled={isSaving}>
+        <Button onClick={handleSave} disabled={isSaving || invalidAchievements}>
           {isSaving ? (
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           ) : (

@@ -24,7 +24,7 @@ import (
 )
 
 // resolvableStorefronts are the slugs the enrichment worker can resolve.
-var resolvableStorefronts = []string{"steam", "gog", "epic-games-store", "playstation-store"}
+var resolvableStorefronts = []string{"steam", "gog", "epic-games-store", "playstation-store", "microsoft-store"}
 
 // resolverFactory builds a storelink.Resolver for a (storefront, user). The real
 // implementation (with creds) is wired in cmd/nexorious/serve.go.
@@ -316,8 +316,11 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 	}
 	q := `SELECT id, external_id, source_metadata FROM external_games
 	      WHERE user_id = ? AND storefront = ? AND is_available = true`
-	if !meta.Force {
+	if !meta.Force || meta.Storefront == "microsoft-store" {
 		q += ` AND store_link IS NULL`
+	}
+	if meta.Storefront == "microsoft-store" {
+		q += ` AND NOT EXISTS (SELECT 1 FROM xbox_titles WHERE external_game_id=external_games.id AND platform_conflict)`
 	}
 	if err := w.DB.NewRaw(q, item.UserID, meta.Storefront).Scan(ctx, &rows); err != nil {
 		markItemFailed(bookCtx, w.DB, &item, fmt.Sprintf("select target rows: %v", err), "store_link_refresh: markItemFailed")
@@ -354,6 +357,10 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 				finalized = true
 				return nil
 			}
+			if meta.Storefront == "microsoft-store" {
+				slog.WarnContext(ctx, "store_link_refresh: French catalogue unavailable", logging.KeyJobItemID, jobItemID)
+				continue
+			}
 			slog.WarnContext(ctx, "store_link_refresh: resolve failed", logging.KeySource, meta.Storefront, "external_id", r.ExternalID, logging.KeyErr, rerr, logging.Cat(logging.CategoryExternalAPI))
 			continue
 		}
@@ -362,7 +369,7 @@ func (w *StoreLinkRefreshItemWorker) ProcessItem(ctx context.Context, jobItemID 
 		}
 		updateLink := func(db bun.IDB) error {
 			_, err := db.NewRaw(
-				`UPDATE external_games SET store_link = ?, updated_at = now() WHERE id = ? AND user_id = ? AND storefront = ?`,
+				`UPDATE external_games SET store_link = ?, updated_at = now() WHERE id = ? AND user_id = ? AND storefront = ? AND (storefront<>'microsoft-store' OR (store_link IS NULL AND NOT EXISTS (SELECT 1 FROM xbox_titles WHERE external_game_id=external_games.id AND platform_conflict)))`,
 				link, r.ID, item.UserID, meta.Storefront,
 			).Exec(bookCtx)
 			return err

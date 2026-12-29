@@ -1,6 +1,9 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
+)
 
 // buildStoreURL turns a (storefront, store_link) pair into a product-page URL.
 // It returns ("", false) when no reliable link can be built — an empty
@@ -12,6 +15,8 @@ func buildStoreURL(storefront, storeLink string) (string, bool) {
 		return "", false
 	}
 	switch storefront {
+	case "microsoft-store":
+		return xboxnetwork.StoreURL(storeLink)
 	case "steam":
 		return fmt.Sprintf("https://store.steampowered.com/app/%s/", storeLink), true
 	case "gog":

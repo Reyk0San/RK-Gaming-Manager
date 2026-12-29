@@ -10,7 +10,7 @@ import (
 
 // promoteToInProgressIfPlayed flips a user game's play_status from
 // 'not_started' to 'in_progress' when the game has accrued any played hours
-// across its platforms.
+// across its platforms. Linked Xbox platforms use an explicit suggestion.
 //
 // The update is idempotent and atomic: the play_status = 'not_started' guard
 // guarantees we never clobber a user-chosen status such as 'completed' or
@@ -25,7 +25,8 @@ func promoteToInProgressIfPlayed(ctx context.Context, db bun.IDB, userGameID str
 		   AND play_status = 'not_started'
            AND NOT play_status_manual
 		   AND (SELECT COALESCE(SUM(hours_played), 0)
-		        FROM user_game_platforms WHERE user_game_id = ?) > 0`,
+		        FROM user_game_platforms WHERE user_game_id = ?
+		          AND NOT (storefront IS NOT DISTINCT FROM 'microsoft-store' AND external_game_id IS NOT NULL)) > 0`,
 		userGameID, userGameID,
 	).Exec(ctx)
 	return err

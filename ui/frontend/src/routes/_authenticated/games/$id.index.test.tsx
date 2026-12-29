@@ -23,7 +23,11 @@ vi.mock('@/components/games/steam-achievements', () => ({ SteamAchievements: () 
 
 vi.mock('@/hooks', () => ({
   useUserGame: vi.fn(),
-  useUpdatePlatformAssociation: () => ({ mutate: restorePlaytime, isPending: false }),
+  useUpdatePlatformAssociation: () => ({
+    mutate: restorePlaytime,
+    mutateAsync: restorePlaytime,
+    isPending: false,
+  }),
   useDeleteUserGame: vi.fn(),
   useSettings: vi.fn(),
   useMoveToLibrary: vi.fn(),
@@ -102,6 +106,31 @@ describe('GameDetailPage — Back to Games navigation', () => {
     } as unknown as ReturnType<typeof useAllPlatforms>);
   });
 
+  it.each(['historical', 'imported', 'restored', 'new', 'edited'])(
+    'filters %s notes at the DOM boundary without mutating API data',
+    async (label) => {
+      const { useUserGame } = vi.mocked(await import('@/hooks'));
+      const raw =
+        '<p id="fixture" onclick=""><strong>' +
+        label +
+        '</strong><img src="/fixture"><a href="data:,fixture">text</a></p>';
+      const game = Object.freeze({ ...mockGame, personal_notes: raw });
+      useUserGame.mockReturnValue({
+        data: game,
+        isLoading: false,
+        error: null,
+      } as unknown as ReturnType<typeof useUserGame>);
+      const { GameDetailPage } = await import('./$id.index');
+      render(<GameDetailPage />);
+      const text = screen.getByText(label, { selector: 'strong' });
+      expect(text.closest('p')).not.toHaveAttribute('id');
+      expect(text.closest('p')).not.toHaveAttribute('onclick');
+      expect(text.closest('p')?.querySelector('img,[href]')).toBeNull();
+      expect(game.personal_notes).toBe(raw);
+      expect(restorePlaytime).not.toHaveBeenCalled();
+    },
+  );
+
   it('restores a zero override on the selected platform and displays the reloaded automatic value', async () => {
     const user = userEvent.setup();
     const { useUserGame } = vi.mocked(await import('@/hooks'));
@@ -130,7 +159,7 @@ describe('GameDetailPage — Back to Games navigation', () => {
     const { rerender } = render(<GameDetailPage />);
 
     expect(screen.getByText('Manual', { exact: true })).toBeVisible();
-    expect(screen.getByText('36h')).toBeVisible();
+    expect(screen.getByText('36 h')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Use Steam playtime' }));
     expect(restorePlaytime).toHaveBeenCalledWith(
       {
@@ -143,8 +172,18 @@ describe('GameDetailPage — Back to Games navigation', () => {
 
     setGame({ ...platform, hours_played: 36, playtime: { ...observed, manual_hours: null } });
     rerender(<GameDetailPage />);
-    expect(screen.getByText('Automatic', { exact: true })).toBeVisible();
+    expect(screen.queryByText('Manual playtime')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Use Steam playtime' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Edit playtime' }));
+    const input = screen.getByRole('spinbutton', { name: 'Manual hours' });
+    await user.clear(input);
+    expect(screen.getByRole('button', { name: 'Save playtime' })).toBeDisabled();
+    await user.type(input, '0');
+    await user.click(screen.getByRole('button', { name: 'Save playtime' }));
+    expect(restorePlaytime).toHaveBeenCalledWith(
+      { userGameId: 'game-123', platformAssociationId: 'steam-platform', data: { hoursPlayed: 0 } },
+      expect.any(Object),
+    );
   });
 
   it('navigates to the stored referrer (with filters) when Back is clicked', async () => {

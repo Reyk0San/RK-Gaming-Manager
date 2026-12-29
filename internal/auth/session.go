@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
@@ -170,14 +171,9 @@ func AuthMiddleware(db *bun.DB) echo.MiddlewareFunc {
 			c.SetRequest(c.Request().WithContext(logging.WithUserID(c.Request().Context(), user.ID)))
 
 			if sessionHash != "" {
-				go func() {
-					if _, err := db.ExecContext(context.Background(),
-						"UPDATE user_sessions SET last_used_at = now() WHERE session_id_hash = ?",
-						sessionHash,
-					); err != nil {
-						slog.WarnContext(context.Background(), "auth: update session last_used_at", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-					}
-				}()
+				touchAuthLastUsed(c.Request().Context(), db,
+					"UPDATE user_sessions SET last_used_at = now() WHERE session_id_hash = ?",
+					sessionHash, "auth: update session last_used_at")
 			}
 
 			return next(c)
@@ -233,13 +229,18 @@ func tryAPIKey(c *echo.Context, db *bun.DB) (userID, scope string, err error) {
 		}
 		return "", "", err
 	}
-	go func() {
-		if _, err := db.ExecContext(context.Background(),
-			"UPDATE api_keys SET last_used_at = now() WHERE key_hash = ?",
-			hash,
-		); err != nil {
-			slog.WarnContext(context.Background(), "auth: update api key last_used_at", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-		}
-	}()
+	touchAuthLastUsed(c.Request().Context(), db,
+		"UPDATE api_keys SET last_used_at = now() WHERE key_hash = ?",
+		hash, "auth: update api key last_used_at")
 	return userID, scope, nil
+}
+
+// touchAuthLastUsed keeps best-effort bookkeeping within the request lease.
+// A detached goroutine could otherwise use Bun after the HTTP drain completed.
+func touchAuthLastUsed(ctx context.Context, db *bun.DB, query, hash, message string) {
+	touchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(touchCtx, query, hash); err != nil {
+		slog.WarnContext(ctx, message, logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+	}
 }

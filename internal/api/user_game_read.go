@@ -54,16 +54,36 @@ func LoadUserGameCardsByIDs(ctx context.Context, db *bun.DB, ids []string) ([]mo
 	return userGames, nil
 }
 
-// withPlatformRelations loads the platform labels and both playtime layers.
-func withPlatformRelations(q *bun.SelectQuery) *bun.SelectQuery {
-	return q.ColumnExpr("user_game_platform.*").
-		ColumnExpr(`user_game_platform.storefront IS NOT DISTINCT FROM 'playstation-store'
+const hiddenProgressObservation = `(user_game_platform.storefront IS NOT DISTINCT FROM 'playstation-store'
 			AND observed_progress.source_account_id IS NOT NULL AND NOT EXISTS (
 			SELECT 1 FROM user_games psn_game JOIN user_sync_configs psn_cfg
 			ON psn_cfg.user_id=psn_game.user_id AND psn_cfg.storefront='playstation-store'
 			WHERE psn_game.id=user_game_platform.user_game_id
 			AND encode(sha256(convert_to(psn_cfg.storefront_credentials, 'UTF8')), 'hex')=observed_progress.source_account_id
-			) AS playstation_observation_hidden`).
+			)) OR (user_game_platform.storefront IS NOT DISTINCT FROM 'microsoft-store'
+			AND observed_progress.source_account_id IS NOT NULL AND xbox_title.account_id::text IS DISTINCT FROM observed_progress.source_account_id)
+			`
+
+func withXboxProgressSource(q *bun.SelectQuery) *bun.SelectQuery {
+	return q.Join(`LEFT JOIN user_games progress_game ON progress_game.id=user_game_platform.user_game_id
+			AND user_game_platform.storefront='microsoft-store' AND user_game_platform.external_game_id IS NOT NULL`).
+		Join(`LEFT JOIN xbox_connections progress_connection ON progress_connection.user_id=progress_game.user_id
+			AND progress_connection.refresh_cipher IS NOT NULL`).
+		Join(`LEFT JOIN external_games progress_external ON progress_external.id=user_game_platform.external_game_id
+			AND progress_external.user_id=progress_game.user_id AND progress_external.storefront='microsoft-store'
+			AND progress_external.resolved_igdb_id=progress_game.game_id`).
+		Join(`LEFT JOIN xbox_titles xbox_title ON xbox_title.account_id=progress_connection.account_id
+			AND xbox_title.external_game_id=progress_external.id`)
+}
+
+// withPlatformRelations loads labels, the two progress layers and stored Xbox measurements.
+func withPlatformRelations(q *bun.SelectQuery) *bun.SelectQuery {
+	return withXboxProgressSource(q.ColumnExpr("user_game_platform.*").
+		ColumnExpr(hiddenProgressObservation + " AS observation_hidden").
+		ColumnExpr(`CASE WHEN xbox_title.playtime_at IS NOT NULL THEN xbox_title.seconds / 3600.0 END AS xbox_observed_hours,
+			xbox_title.playtime_at AS xbox_playtime_at, xbox_title.minutes_status AS xbox_minutes_status,
+			xbox_title.earned AS xbox_observed_unlocked, xbox_title.possible AS xbox_observed_total,
+			xbox_title.achievements_at AS xbox_achievements_at`)).
 		Relation("PlatformRecord").
 		Relation("StorefrontRecord").
 		Relation("ManualProgress").

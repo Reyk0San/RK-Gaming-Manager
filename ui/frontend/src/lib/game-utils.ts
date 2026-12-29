@@ -1,8 +1,7 @@
 import { config } from '@/lib/env';
-import type { UserGame, UserGamePlatform } from '@/types';
+import type { PlaytimeTotal, UserGame, UserGamePlatform } from '@/types';
 
-// Half-hour buckets below 10h, whole hours from 10h up. The display rule for
-// every hours value in the app — recorded playtime and HLTB times alike.
+// HLTB estimates are shown in half-hour buckets below 10h and whole hours above.
 function bucketHours(hours: number): number {
   return hours < 10 ? Math.round(hours * 2) / 2 : Math.round(hours);
 }
@@ -31,7 +30,46 @@ export function formatTtb(hours: number | null | undefined): string {
 }
 
 export function formatHoursPlayed(hours: number | null | undefined): string {
-  return `${bucketHours(hours ?? 0)}h`;
+  if (hours == null) return 'Unavailable';
+  const minutes = Math.round(hours * 60);
+  if (minutes === 0 && hours > 0) return '<1 min';
+  const wholeHours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return remainder ? `${wholeHours} h ${remainder} min` : `${wholeHours} h`;
+}
+
+export function summarizePlaytime(rows: { id: string; hours: number | null }[]): PlaytimeTotal {
+  const byId = new Map(rows.map(({ id, hours }) => [id, hours]));
+  const known = [...byId.values()].filter((hours): hours is number => hours != null);
+  return {
+    hours: known.length ? known.reduce((sum, hours) => sum + hours, 0) : null,
+    partial: known.length > 0 && known.length < byId.size,
+  };
+}
+
+export function formatPlaytimeTotal({ hours, partial }: PlaytimeTotal): string {
+  return `${formatHoursPlayed(hours)}${partial ? ' (partial)' : ''}`;
+}
+
+export function formatCollectionPlaytime(
+  game: Pick<UserGame, 'playtime_total' | 'hours_played'>,
+): string {
+  return formatPlaytimeTotal(game.playtime_total ?? { hours: game.hours_played, partial: false });
+}
+
+export function progressSourceLabel(
+  platform: Pick<UserGamePlatform, 'storefront' | 'storefront_details'>,
+) {
+  switch (platform.storefront) {
+    case 'microsoft-store':
+      return 'Xbox Network';
+    case 'playstation-store':
+      return 'PlayStation Network';
+    case 'steam':
+      return 'Steam';
+    default:
+      return platform.storefront_details?.display_name ?? platform.storefront;
+  }
 }
 
 export function formatIgdbRating(value: number | null | undefined): string {

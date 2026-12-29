@@ -20,11 +20,14 @@ import (
 	"github.com/drzero42/nexorious/internal/backup"
 	"github.com/drzero42/nexorious/internal/db/models"
 	"github.com/drzero42/nexorious/internal/logging"
+	maint "github.com/drzero42/nexorious/internal/middleware"
 )
 
 // RestoreCallbacks holds the callbacks needed for restore orchestration.
 type RestoreCallbacks struct {
 	SetMaintenance   func(bool)
+	QuiesceWorkers   func() error
+	ResumeWorkers    func() error
 	ShutdownPool     func()
 	StopScheduler    func()
 	CloseDB          func() error
@@ -222,6 +225,9 @@ func (h *BackupHandler) HandleDeleteBackup(c *echo.Context) error {
 	id := c.Param("id")
 	err := h.svc.DeleteBackup(id)
 	if err != nil {
+		if errors.Is(err, backup.ErrOperationInProgress) {
+			return c.JSON(http.StatusConflict, map[string]string{"error": "A backup or restore operation is already in progress"})
+		}
 		if errors.Is(err, backup.ErrInvalidBackupID) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid backup id"})
 		}
@@ -262,10 +268,13 @@ func (h *BackupHandler) HandleRestore(c *echo.Context) error {
 	}
 
 	id := c.Param("id")
-	opts := h.makeRestoreOpts(false)
+	opts := h.makeRestoreOpts(c, false)
 	if err := h.svc.RestoreBackup(id, opts); err != nil {
 		if errors.Is(err, backup.ErrInvalidBackupID) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid backup id"})
+		}
+		if errors.Is(err, backup.ErrRestoreDrain) {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "Unable to drain requests for restore"})
 		}
 		if errors.Is(err, backup.ErrOperationInProgress) {
 			return c.JSON(http.StatusConflict, map[string]string{"error": "A backup or restore operation is already in progress"})
@@ -325,9 +334,12 @@ func (h *BackupHandler) HandleRestoreUpload(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "file too large (max 2GB)"})
 	}
 
-	opts := h.makeRestoreOpts(false)
+	opts := h.makeRestoreOpts(c, false)
 	id, err := h.svc.RestoreFromUpload(tmpPath, opts)
 	if err != nil {
+		if errors.Is(err, backup.ErrRestoreDrain) {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "Unable to drain requests for restore"})
+		}
 		if errors.Is(err, backup.ErrOperationInProgress) {
 			return c.JSON(http.StatusConflict, map[string]string{"error": "A backup or restore operation is already in progress"})
 		}
@@ -402,8 +414,14 @@ func (h *BackupHandler) HandleSetupRestore(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "file too large (max 2GB)"})
 	}
 
-	opts := h.makeRestoreOpts(true)
+	opts := h.makeRestoreOpts(c, true)
 	if _, err := h.svc.RestoreFromUpload(tmpPath, opts); err != nil {
+		if errors.Is(err, errSetupRestoreUsersExist) {
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "restore during setup is only available when no users exist"})
+		}
+		if errors.Is(err, backup.ErrRestoreDrain) {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "Unable to drain requests for restore"})
+		}
 		if errors.Is(err, backup.ErrOperationInProgress) {
 			return c.JSON(http.StatusConflict, map[string]string{"error": "A backup or restore operation is already in progress"})
 		}
@@ -546,8 +564,14 @@ func (h *BackupHandler) HandleSetupRestoreFromDisk(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid filename"})
 	}
 
-	opts := h.makeRestoreOpts(true)
+	opts := h.makeRestoreOpts(c, true)
 	if _, err := h.svc.RestoreFromArchive(fullPath, opts); err != nil {
+		if errors.Is(err, errSetupRestoreUsersExist) {
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "restore during setup is only available when no users exist"})
+		}
+		if errors.Is(err, backup.ErrRestoreDrain) {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "Unable to drain requests for restore"})
+		}
 		if errors.Is(err, backup.ErrOperationInProgress) {
 			return c.JSON(http.StatusConflict, map[string]string{"error": "A backup or restore operation is already in progress"})
 		}
@@ -565,14 +589,53 @@ func (h *BackupHandler) HandleSetupRestoreFromDisk(c *echo.Context) error {
 	})
 }
 
-// makeRestoreOpts constructs RestoreOpts from the handler's callbacks.
-func (h *BackupHandler) makeRestoreOpts(skipPreRestore bool) backup.RestoreOpts {
+var errSetupRestoreUsersExist = errors.New("users exist after setup request drain")
+
+// makeRestoreOpts constructs request-bound restore callbacks. The service
+// invokes BeginMaintenance only after archive preflight and under its lease.
+func (h *BackupHandler) makeRestoreOpts(c *echo.Context, skipPreRestore bool) backup.RestoreOpts {
 	if h.callbacks == nil {
-		return backup.RestoreOpts{SkipPreRestore: skipPreRestore}
+		return backup.RestoreOpts{
+			SkipPreRestore:   skipPreRestore,
+			BeginMaintenance: func() error { return errors.New("restore callbacks unavailable") },
+		}
 	}
 	return backup.RestoreOpts{
-		SkipPreRestore:  skipPreRestore,
-		SetMaintenance:  h.callbacks.SetMaintenance,
+		SkipPreRestore: skipPreRestore,
+		BeginMaintenance: func() error {
+			ctx, cancel := context.WithTimeout(c.Request().Context(), 30*time.Second)
+			defer cancel()
+			if err := maint.BeginMaintenance(ctx); err != nil {
+				return err
+			}
+			// A setup-admin request could have completed while we drained.
+			// Never skip pre_restore on the basis of the earlier user count.
+			if skipPreRestore {
+				if h.db == nil {
+					maint.SetMaintenanceMode(false)
+					return errors.New("setup database unavailable after drain")
+				}
+				count, err := h.db.NewSelect().TableExpr("users").Count(ctx)
+				if err != nil || count != 0 {
+					// No backup or SQL phase has started; safe to reopen
+					// after this owner finishes.
+					maint.SetMaintenanceMode(false)
+					if err != nil {
+						return fmt.Errorf("verify empty setup after drain: %w", err)
+					}
+					return errSetupRestoreUsersExist
+				}
+			}
+			return nil
+		},
+		SetMaintenance: func(enabled bool) {
+			if h.callbacks.SetMaintenance != nil {
+				h.callbacks.SetMaintenance(enabled)
+			}
+			maint.SetMaintenanceMode(enabled)
+		},
+		QuiesceWorkers:  h.callbacks.QuiesceWorkers,
+		ResumeWorkers:   h.callbacks.ResumeWorkers,
 		ShutdownPool:    h.callbacks.ShutdownPool,
 		StopScheduler:   h.callbacks.StopScheduler,
 		CloseDB:         h.callbacks.CloseDB,

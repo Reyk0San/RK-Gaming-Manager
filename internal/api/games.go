@@ -688,14 +688,7 @@ func (h *GamesHandler) metadataToGame(md *igdb.GameMetadata) *models.Game {
 		}
 	}
 
-	if len(md.PlatformIDs) > 0 {
-		ids := make([]string, len(md.PlatformIDs))
-		for i, id := range md.PlatformIDs {
-			ids[i] = strconv.Itoa(id)
-		}
-		s := strings.Join(ids, ",")
-		game.IgdbPlatformIds = &s
-	}
+	game.IgdbPlatformIds = igdb.EncodePlatformIDs(md.PlatformIDs)
 	if len(md.PlatformNames) > 0 {
 		s := strings.Join(md.PlatformNames, ",")
 		game.IgdbPlatformNames = &s

@@ -25,6 +25,7 @@ import { Route as AuthenticatedPoolsIndexRouteImport } from './routes/_authentic
 import { Route as AuthenticatedJobsIndexRouteImport } from './routes/_authenticated/jobs/index'
 import { Route as AuthenticatedGamesIndexRouteImport } from './routes/_authenticated/games/index'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin/index'
+import { Route as AuthenticatedSyncXboxRouteImport } from './routes/_authenticated/sync/xbox'
 import { Route as AuthenticatedSyncStorefrontRouteImport } from './routes/_authenticated/sync/$storefront'
 import { Route as AuthenticatedPoolsIdRouteImport } from './routes/_authenticated/pools/$id'
 import { Route as AuthenticatedJobsIdRouteImport } from './routes/_authenticated/jobs/$id'
@@ -120,6 +121,11 @@ const AuthenticatedGamesIndexRoute = AuthenticatedGamesIndexRouteImport.update({
 const AuthenticatedAdminIndexRoute = AuthenticatedAdminIndexRouteImport.update({
   id: '/admin/',
   path: '/admin/',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
+const AuthenticatedSyncXboxRoute = AuthenticatedSyncXboxRouteImport.update({
+  id: '/sync/xbox',
+  path: '/sync/xbox',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
 const AuthenticatedSyncStorefrontRoute =
@@ -232,6 +238,7 @@ export interface FileRoutesByFullPath {
   '/jobs/$id': typeof AuthenticatedJobsIdRoute
   '/pools/$id': typeof AuthenticatedPoolsIdRoute
   '/sync/$storefront': typeof AuthenticatedSyncStorefrontRoute
+  '/sync/xbox': typeof AuthenticatedSyncXboxRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
   '/games/': typeof AuthenticatedGamesIndexRoute
   '/jobs/': typeof AuthenticatedJobsIndexRoute
@@ -262,6 +269,7 @@ export interface FileRoutesByTo {
   '/jobs/$id': typeof AuthenticatedJobsIdRoute
   '/pools/$id': typeof AuthenticatedPoolsIdRoute
   '/sync/$storefront': typeof AuthenticatedSyncStorefrontRoute
+  '/sync/xbox': typeof AuthenticatedSyncXboxRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
   '/games': typeof AuthenticatedGamesIndexRoute
   '/jobs': typeof AuthenticatedJobsIndexRoute
@@ -297,6 +305,7 @@ export interface FileRoutesById {
   '/_authenticated/jobs/$id': typeof AuthenticatedJobsIdRoute
   '/_authenticated/pools/$id': typeof AuthenticatedPoolsIdRoute
   '/_authenticated/sync/$storefront': typeof AuthenticatedSyncStorefrontRoute
+  '/_authenticated/sync/xbox': typeof AuthenticatedSyncXboxRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
   '/_authenticated/games/': typeof AuthenticatedGamesIndexRoute
   '/_authenticated/jobs/': typeof AuthenticatedJobsIndexRoute
@@ -331,6 +340,7 @@ export interface FileRouteTypes {
     | '/jobs/$id'
     | '/pools/$id'
     | '/sync/$storefront'
+    | '/sync/xbox'
     | '/admin/'
     | '/games/'
     | '/jobs/'
@@ -361,6 +371,7 @@ export interface FileRouteTypes {
     | '/jobs/$id'
     | '/pools/$id'
     | '/sync/$storefront'
+    | '/sync/xbox'
     | '/admin'
     | '/games'
     | '/jobs'
@@ -395,6 +406,7 @@ export interface FileRouteTypes {
     | '/_authenticated/jobs/$id'
     | '/_authenticated/pools/$id'
     | '/_authenticated/sync/$storefront'
+    | '/_authenticated/sync/xbox'
     | '/_authenticated/admin/'
     | '/_authenticated/games/'
     | '/_authenticated/jobs/'
@@ -528,6 +540,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin/'
       preLoaderRoute: typeof AuthenticatedAdminIndexRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/sync/xbox': {
+      id: '/_authenticated/sync/xbox'
+      path: '/sync/xbox'
+      fullPath: '/sync/xbox'
+      preLoaderRoute: typeof AuthenticatedSyncXboxRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/sync/$storefront': {
@@ -689,6 +708,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedJobsIdRoute: typeof AuthenticatedJobsIdRoute
   AuthenticatedPoolsIdRoute: typeof AuthenticatedPoolsIdRoute
   AuthenticatedSyncStorefrontRoute: typeof AuthenticatedSyncStorefrontRoute
+  AuthenticatedSyncXboxRoute: typeof AuthenticatedSyncXboxRoute
   AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
   AuthenticatedGamesIndexRoute: typeof AuthenticatedGamesIndexRoute
   AuthenticatedJobsIndexRoute: typeof AuthenticatedJobsIndexRoute
@@ -716,6 +736,7 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedJobsIdRoute: AuthenticatedJobsIdRoute,
   AuthenticatedPoolsIdRoute: AuthenticatedPoolsIdRoute,
   AuthenticatedSyncStorefrontRoute: AuthenticatedSyncStorefrontRoute,
+  AuthenticatedSyncXboxRoute: AuthenticatedSyncXboxRoute,
   AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
   AuthenticatedGamesIndexRoute: AuthenticatedGamesIndexRoute,
   AuthenticatedJobsIndexRoute: AuthenticatedJobsIndexRoute,

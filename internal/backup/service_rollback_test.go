@@ -1,8 +1,7 @@
 package backup
 
 import (
-	"archive/tar"
-	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,43 +13,26 @@ import (
 
 func createRollbackTestArchive(t *testing.T, backupDir, id string) {
 	t.Helper()
-	archivePath := filepath.Join(backupDir, id+".tar.gz")
-	f, err := os.Create(archivePath)
+	base := bk01Stage(t, id, "SELECT 1;\n")
+	manifestPath := filepath.Join(base, id, "manifest.json")
+	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		t.Fatalf("create archive: %v", err)
+		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
-
-	gw := gzip.NewWriter(f)
-	tw := tar.NewWriter(gw)
-
-	for _, entry := range []struct {
-		name  string
-		isDir bool
-	}{
-		{id + "/", true},
-		{id + "/database.sql", false},
-	} {
-		hdr := &tar.Header{
-			Name: entry.name,
-			Mode: 0o755,
-		}
-		if entry.isDir {
-			hdr.Typeflag = tar.TypeDir
-		} else {
-			hdr.Typeflag = tar.TypeReg
-			hdr.Size = 0
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatalf("write tar header: %v", err)
-		}
+	var manifest Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
 	}
-
-	if err := tw.Close(); err != nil {
-		t.Fatalf("close tar: %v", err)
+	manifest.BackupType = "pre_restore"
+	data, err = json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := gw.Close(); err != nil {
-		t.Fatalf("close gzip: %v", err)
+	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := createTarGz(filepath.Join(backupDir, id+".tar.gz"), base, id); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -61,13 +43,15 @@ func TestHandleRestoreFailure_RollbackDropSchemaFails(t *testing.T) {
 	preRestoreID := "nexorious-backup-20260101-000000"
 	createRollbackTestArchive(t, backupDir, preRestoreID)
 
-	orig := RunPsqlCommand
-	t.Cleanup(func() { RunPsqlCommand = orig })
-	RunPsqlCommand = func(_ DBConnParams, cmd string) error {
-		if strings.Contains(cmd, "DROP SCHEMA") {
-			return errors.New("simulated drop schema failure")
-		}
-		return nil
+	origCommand, origRestore := RunPsqlCommand, RunPsqlRestore
+	t.Cleanup(func() {
+		RunPsqlCommand, RunPsqlRestore = origCommand, origRestore
+	})
+	dropReached := false
+	RunPsqlCommand = func(_ DBConnParams, _ string) error { return nil }
+	RunPsqlRestore = func(_ DBConnParams, _ string) error {
+		dropReached = true
+		return errors.New("simulated drop schema failure inside transaction")
 	}
 
 	var capturedState string
@@ -96,6 +80,9 @@ func TestHandleRestoreFailure_RollbackDropSchemaFails(t *testing.T) {
 	}
 	if !errors.Is(err, originalErr) {
 		t.Errorf("error should wrap originalErr; got: %v", err)
+	}
+	if !dropReached {
+		t.Error("rollback did not reach simulated drop failure")
 	}
 	if capturedState != "db_unavailable" {
 		t.Errorf("SetAppState got %q, want 'db_unavailable'", capturedState)

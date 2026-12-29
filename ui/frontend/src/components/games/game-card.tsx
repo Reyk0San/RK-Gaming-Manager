@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils';
 import {
   formatTtb,
   formatIgdbRating,
-  formatHoursPlayed,
+  formatCollectionPlaytime,
   getCoverUrl,
   bestAchievementProgress,
 } from '@/lib/game-utils';
@@ -152,9 +152,7 @@ export function GameCard({
               </span>
             </div>
           )}
-          <span className="text-sm text-muted-foreground">
-            {formatHoursPlayed(game.hours_played)}
-          </span>
+          <span className="text-sm text-muted-foreground">{formatCollectionPlaytime(game)}</span>
         </div>
         {(game.game?.howlongtobeat_main != null ||
           game.game?.howlongtobeat_extra != null ||

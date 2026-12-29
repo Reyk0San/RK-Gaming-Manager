@@ -430,11 +430,7 @@ func igdbMetadataToGame(md *igdb.GameMetadata) *models.Game {
 			game.ReleaseDate = &t
 		}
 	}
-	if len(md.PlatformIDs) > 0 {
-		b, _ := json.Marshal(md.PlatformIDs) //nolint:errcheck // marshaling a fixed slice cannot fail
-		s := string(b)
-		game.IgdbPlatformIds = &s
-	}
+	game.IgdbPlatformIds = igdb.EncodePlatformIDs(md.PlatformIDs)
 	if len(md.PlatformNames) > 0 {
 		b, _ := json.Marshal(md.PlatformNames) //nolint:errcheck // marshaling a fixed slice cannot fail
 		s := string(b)

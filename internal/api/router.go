@@ -34,6 +34,8 @@ import (
 	playstationstoresvc "github.com/drzero42/nexorious/internal/services/playstationstore"
 	steamsvc "github.com/drzero42/nexorious/internal/services/steam"
 	"github.com/drzero42/nexorious/internal/services/updatecheck"
+	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
+	"github.com/drzero42/nexorious/internal/worker/tasks"
 	"github.com/drzero42/nexorious/ui"
 )
 
@@ -107,6 +109,9 @@ func New(encrypter *crypto.Encrypter, cfg *config.Config, migrator *migrate.Migr
 
 	registerObservabilityMiddleware(e)
 
+	// Maintenance admission must wrap all state gates and auth middleware.
+	e.Use(maint.MaintenanceMiddleware())
+
 	// Gate 1: DB unavailable — redirect everything except /db-error, /health, /metrics, and /static/app.css
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
@@ -168,9 +173,6 @@ func New(encrypter *crypto.Encrypter, cfg *config.Config, migrator *migrate.Migr
 		}
 	})
 
-	// Gate 4: Maintenance mode — blocks most requests during restore
-	e.Use(maint.MaintenanceMiddleware())
-
 	if len(cfg.CORSOrigins) > 0 {
 		e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 			AllowOrigins:     cfg.CORSOrigins,
@@ -231,7 +233,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 	e.GET("/db-error", dh.HandleDBError)
 
 	// Shared stylesheet for /migrate, /db-error, /setup.
-	// Must be allow-listed by every state gate (see Gate 1/2/3/4 above and the maintenance middleware).
+	// Must be allow-listed by every state gate (see state gates above and the maintenance middleware).
 	e.GET("/static/app.css", func(c *echo.Context) error {
 		f, err := ui.SharedBox.Open("shared/app.css")
 		if err != nil {
@@ -396,6 +398,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		userGamesGroup.GET("/:id", ugh.HandleGetUserGame)
 		userGamesGroup.GET("/:id/steam-progress", ugh.HandleSteamProgress)
 		userGamesGroup.GET("/:id/platforms/:platform_id/playstation-progress", ugh.HandlePlayStationProgress)
+		userGamesGroup.GET("/:id/platforms/:platform_id/xbox-progress", ugh.HandleXboxProgress)
 		userGamesGroup.PUT("/:id", ugh.HandleUpdateUserGame)
 		userGamesGroup.DELETE("/:id", ugh.HandleDeleteUserGame)
 		userGamesGroup.PUT("/:id/progress", ugh.HandleUpdateProgress)
@@ -499,6 +502,16 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		synch := NewSyncHandler(encrypter, db, riverClient, &steamClientAdapter{c: steamSvc}, &playstationStoreClientAdapter{c: psnSvc}, &epicGamesStoreClientAdapter{c: epicSvc}, &gogClientAdapter{c: gogSvc}, &humbleClientAdapter{c: humbleSvc})
 		syncGroup := e.Group("/api/sync", auth.AuthMiddleware(db))
 		synch.RegisterRoutes(syncGroup)
+		xbox := xboxnetwork.NewBackend(db, encrypter, cfg)
+		xbox.SetCatalog(igdbClient)
+		var enqueueXboxMetadata func(context.Context, int32) error
+		if riverClient != nil && igdbClient != nil && igdbClient.Configured() {
+			enqueueXboxMetadata = func(ctx context.Context, id int32) error {
+				_, err := riverClient.Insert(ctx, tasks.MetadataFetchArgs{GameID: id}, &river.InsertOpts{Queue: tasks.QueueMetadataRefresh})
+				return err
+			}
+		}
+		registerXbox(syncGroup.Group("/xbox"), xbox, enqueueXboxMetadata)
 	}
 
 	// Static cover art files from disk
