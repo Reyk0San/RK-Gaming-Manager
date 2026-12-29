@@ -106,6 +106,31 @@ describe('GameDetailPage — Back to Games navigation', () => {
     } as unknown as ReturnType<typeof useAllPlatforms>);
   });
 
+  it.each(['historical', 'imported', 'restored', 'new', 'edited'])(
+    'filters %s notes at the DOM boundary without mutating API data',
+    async (label) => {
+      const { useUserGame } = vi.mocked(await import('@/hooks'));
+      const raw =
+        '<p id="fixture" onclick=""><strong>' +
+        label +
+        '</strong><img src="/fixture"><a href="data:,fixture">text</a></p>';
+      const game = Object.freeze({ ...mockGame, personal_notes: raw });
+      useUserGame.mockReturnValue({
+        data: game,
+        isLoading: false,
+        error: null,
+      } as unknown as ReturnType<typeof useUserGame>);
+      const { GameDetailPage } = await import('./$id.index');
+      render(<GameDetailPage />);
+      const text = screen.getByText(label, { selector: 'strong' });
+      expect(text.closest('p')).not.toHaveAttribute('id');
+      expect(text.closest('p')).not.toHaveAttribute('onclick');
+      expect(text.closest('p')?.querySelector('img,[href]')).toBeNull();
+      expect(game.personal_notes).toBe(raw);
+      expect(restorePlaytime).not.toHaveBeenCalled();
+    },
+  );
+
   it('restores a zero override on the selected platform and displays the reloaded automatic value', async () => {
     const user = userEvent.setup();
     const { useUserGame } = vi.mocked(await import('@/hooks'));

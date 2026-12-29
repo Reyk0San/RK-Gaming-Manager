@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.27
 
 # ─── Stage 1: build the React SPA ────────────────────────────────────────────
-FROM docker.io/library/node:24-alpine AS frontend-build
+FROM docker.io/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS frontend-build
 WORKDIR /src
 COPY ui/frontend/package.json ui/frontend/package-lock.json ./ui/frontend/
 RUN cd ui/frontend && npm ci

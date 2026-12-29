@@ -73,7 +73,11 @@ it('shows provider and manual progress independently, with a historical observat
   expect(await screen.findByText('Xbox One · Xbox Network')).toBeVisible();
   expect(await screen.findByText('16.13%')).toBeVisible();
   expect(screen.getByText('15.94%')).toBeVisible();
-  expect(screen.getByText('1,160 G')).toBeVisible();
+  expect(
+    screen.getByText(`${(1160).toLocaleString()} G`, {
+      collapseWhitespace: false,
+    }),
+  ).toBeVisible();
   expect(screen.getByText('78')).toBeVisible();
   expect(screen.getByText(/last complete observation/)).toBeVisible();
   expect(screen.getByText(/Last achievement observation/)).toHaveTextContent('2026-12-11');

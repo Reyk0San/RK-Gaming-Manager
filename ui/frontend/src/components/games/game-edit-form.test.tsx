@@ -1,5 +1,6 @@
+import type { Editor } from '@tiptap/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@/test/test-utils';
+import { act, render, screen, waitFor, within } from '@/test/test-utils';
 import userEvent from '@testing-library/user-event';
 import { GameEditForm } from './game-edit-form';
 import { PlayStatus, OwnershipStatus } from '@/types';
@@ -152,6 +153,94 @@ describe('GameEditForm', () => {
     Object.values(hooks).forEach((fn) => fn.mockResolvedValue({}));
     state.platforms = [];
     state.tags = [];
+  });
+
+  const historical = {
+    ...mockGame,
+    personal_notes: '<p id="old"><strong>Legacy</strong><img src="/fixture"></p>',
+  };
+  async function editorFor(container: HTMLElement) {
+    await waitFor(() => expect(container.querySelector('.ProseMirror')).toBeInTheDocument());
+    return container.querySelector<HTMLElement & { editor: Editor }>('.ProseMirror')!.editor;
+  }
+
+  it('omits historical notes when only another field changes', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<GameEditForm game={historical} />);
+    await screen.findByText('Legacy');
+    expect(container.querySelector('.ProseMirror img, #old')).toBeNull();
+    expect(hooks.updateGame).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('checkbox', { name: /mark as loved/i }));
+    await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+    expect(hooks.updateGame.mock.calls[0][0].data).toMatchObject({ isLoved: true });
+    expect(hooks.updateGame.mock.calls[0][0].data).not.toHaveProperty('personalNotes');
+    expect(historical.personal_notes).toContain('<img');
+  });
+
+  it.each(['create', 'edit', 'delete', 'undo', 'redo'])(
+    'only sends intended changes on %s',
+    async (mode) => {
+      const user = userEvent.setup();
+      const { container } = render(
+        <GameEditForm
+          game={mode === 'create' ? { ...mockGame, personal_notes: undefined } : historical}
+        />,
+      );
+      const editor = await editorFor(container);
+      act(() => {
+        if (mode === 'delete') editor.commands.clearContent();
+        else editor.commands.insertContent('<em>Edited</em>');
+      });
+      if (mode === 'undo' || mode === 'redo') {
+        act(() => {
+          editor.commands.undo();
+        });
+        expect(editor.getText()).toBe('Legacy');
+      }
+      if (mode === 'redo') {
+        act(() => {
+          editor.commands.redo();
+        });
+        expect(editor.getText()).toContain('Edited');
+      }
+      await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+      const data = hooks.updateGame.mock.calls[0][0].data;
+      if (mode === 'undo') expect(data).not.toHaveProperty('personalNotes');
+      else if (mode === 'delete') expect(data.personalNotes).toBe('');
+      else {
+        expect(data.personalNotes).toContain('<em>Edited</em>');
+        expect(data.personalNotes).not.toContain('<img');
+        if (mode === 'edit') expect(data.personalNotes).toContain('Legacy');
+      }
+    },
+  );
+
+  it('discards cancelled drafts and isolates selection changes', async () => {
+    const user = userEvent.setup();
+    const { container, unmount } = render(<GameEditForm game={historical} />);
+    const editor = await editorFor(container);
+    act(() => {
+      editor.commands.insertContent('Draft');
+    });
+    await user.click(screen.getAllByRole('button', { name: /cancel/i })[0]);
+    unmount();
+    expect(hooks.updateGame).not.toHaveBeenCalled();
+    const reopened = render(<GameEditForm game={historical} />);
+    await screen.findByText('Legacy');
+    expect(reopened.container.querySelector('.ProseMirror')).not.toHaveTextContent('Draft');
+    const next = await editorFor(reopened.container);
+    act(() => {
+      next.commands.insertContent('Draft');
+    });
+    reopened.rerender(
+      <GameEditForm
+        game={{ ...mockGame, id: 'second' as UserGameId, personal_notes: '<p>Second</p>' }}
+      />,
+    );
+    await screen.findByText('Second');
+    expect(reopened.container.querySelector('.ProseMirror')).not.toHaveTextContent('Draft');
+    await user.click(screen.getAllByRole('button', { name: /save changes/i })[0]);
+    expect(hooks.updateGame.mock.calls[0][0].data).not.toHaveProperty('personalNotes');
   });
 
   it('renders the form with game title', async () => {

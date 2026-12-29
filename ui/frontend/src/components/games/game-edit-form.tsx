@@ -70,6 +70,10 @@ function parseOverride(value: string | null | undefined) {
 }
 
 export function GameEditForm({ game }: GameEditFormProps) {
+  return <GameEditFields key={game.id} game={game} />;
+}
+
+function GameEditFields({ game }: GameEditFormProps) {
   const navigate = useNavigate();
   const { formatDateTime } = useDateFormat();
 
@@ -114,7 +118,8 @@ export function GameEditForm({ game }: GameEditFormProps) {
       ]),
     ),
   );
-  const [personalNotes, setPersonalNotes] = useState(game.personal_notes ?? '');
+  // Undefined omits the original note from PUT. An empty draft is an explicit deletion.
+  const [noteDraft, setNoteDraft] = useState<string>();
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>(game.tags?.map((t) => t.id) ?? []);
   const [createdTags, setCreatedTags] = useState<Tag[]>([]);
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformSelection[]>(
@@ -215,7 +220,7 @@ export function GameEditForm({ game }: GameEditFormProps) {
           playStatus: playStatus === game.play_status ? undefined : playStatus,
           personalRating,
           isLoved,
-          personalNotes: personalNotes || undefined,
+          ...(noteDraft !== undefined && { personalNotes: noteDraft }),
         },
       });
 
@@ -565,8 +570,8 @@ export function GameEditForm({ game }: GameEditFormProps) {
         </CardHeader>
         <CardContent>
           <NotesEditor
-            value={personalNotes}
-            onChange={setPersonalNotes}
+            value={noteDraft ?? game.personal_notes ?? ''}
+            onChange={(html, changed) => setNoteDraft(changed ? html : undefined)}
             placeholder="Add your personal notes about this game..."
           />
         </CardContent>

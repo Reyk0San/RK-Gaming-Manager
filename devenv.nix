@@ -23,7 +23,7 @@
     jq
     legendary-gl
     librsvg
-    nodejs_24
+    (import ./nix/nodejs-24.nix pkgs.stdenv.hostPlatform.system)
     procps
     uv
     yamllint

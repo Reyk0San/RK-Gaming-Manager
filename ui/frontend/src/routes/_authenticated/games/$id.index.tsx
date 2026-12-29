@@ -1,3 +1,4 @@
+import { sanitizePersonalNotes } from '@/lib/sanitize-personal-notes';
 import * as React from 'react';
 import { toast } from 'sonner';
 import { PlatformPlaytime } from '@/components/games/platform-playtime';
@@ -700,7 +701,7 @@ export function GameDetailPage() {
               <h4 className="text-sm font-medium text-muted-foreground mb-2">Personal Notes</h4>
               <div
                 className="prose prose-sm dark:prose-invert max-w-none bg-muted/50 p-4 rounded-lg"
-                dangerouslySetInnerHTML={{ __html: game.personal_notes }}
+                dangerouslySetInnerHTML={{ __html: sanitizePersonalNotes(game.personal_notes) }}
               />
             </div>
           )}
