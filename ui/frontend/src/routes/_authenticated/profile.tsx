@@ -1,3 +1,4 @@
+import { NintendoCard } from '@/components/sync/nintendo/card';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -565,6 +566,7 @@ function ProfilePage() {
 
           {/* Preferences Section */}
           <PreferencesSection />
+          <NintendoCard />
 
           {/* Notifications Section */}
           <NotificationsSection />
