@@ -12,7 +12,7 @@ buildNpmPackage {
   # src is the flake root (self); we reference the frontend subdirectory.
   src = "${src}/ui/frontend";
 
-  npmDepsHash = "sha256-qBBzeCbrJaBBJBXYoL0/YQLI8rrGLPrd217tg9/xu4c=";
+  npmDepsHash = "sha256-1hMqHX1JyIQjKnzlfu92DpMYb/iXGRfVa4IhZ1vGypQ=";
 
   installPhase = ''
     runHook preInstall
