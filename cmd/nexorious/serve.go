@@ -71,6 +71,15 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	// Resolve only safe interrupted restores under the startup lease. No
+	// HTTP handlers, background probes or River workers have started.
+	startupRecovery, releaseLifecycle, err := beginStartupRestoreRecovery(cmd.Context(), cfg)
+	if err != nil {
+		return err
+	}
+	defer releaseLifecycle()
+	defer startupRecovery.Close()
+
 	var appHandler slog.Handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: parseSlogLevel(cfg.LogLevel),
 	})
@@ -113,7 +122,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// timing but no error signal (#913). No-op when metrics are disabled.
 	db = db.WithQueryHook(observability.NewDBErrorHook())
 	db.SetMaxOpenConns(25)
-	db.SetMaxIdleConns(5)
+	db.SetMaxIdleConns(serveBunIdleConns)
 	defer func() { _ = db.Close() }()
 
 	// Tool detection for backup/restore
@@ -161,7 +170,11 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// pending migrations leave the app in NeedsMigration for the /migrate UI.
 	// -------------------------------------------------------------------------
 	migrateOnStart, _ := cmd.Flags().GetBool("migrate") //nolint:errcheck // "migrate" flag is always registered; cannot error
-	if migrateOnStart {
+	if startupRecovery.State() != backup.RecoveryInactive {
+		if err := recoverStartupDatabase(ctx, db, migrator); err != nil {
+			return err
+		}
+	} else if migrateOnStart {
 		// SIGINT/SIGTERM must be able to cancel the wait/migration phase.
 		migCtx, migStop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 		err := runStartupMigrations(migCtx, db, migrator, 30*time.Second)
@@ -349,123 +362,69 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	riverCtx, riverCancel := context.WithCancel(context.Background())
 	defer riverCancel()
 
+	riverLife := &riverLifecycle{client: riverClient, runCtx: riverCtx}
+	probeGate := migrate.NewDBProbeGate(func() bool { return !maint.IsMaintenanceMode() })
+	riverReady := func() bool {
+		return migrator.State() == migrate.AppStateReady && !migrator.NeedsSetup()
+	}
+	pauseRiver := func() error {
+		drainCtx, cancel := context.WithTimeout(context.Background(), riverDrainTimeout)
+		defer cancel()
+		if err := riverLife.pause(drainCtx); err != nil {
+			return err
+		}
+		if pgxPool.Stat().AcquiredConns() != 0 {
+			return fmt.Errorf("River pool still has acquired connections after drain")
+		}
+		pgxPool.Reset()
+		return nil
+	}
+
 	restoreCallbacks := &api.RestoreCallbacks{
-		SetMaintenance: maint.SetMaintenanceMode,
-		ShutdownPool:   func() {},
-		StopScheduler:  func() {},
+		SetMaintenance: func(enabled bool) {
+			maint.SetMaintenanceMode(enabled)
+			if !enabled {
+				// The journal is complete (or no mutation began). The
+				// additional HTTP predicate holds the probe until the
+				// restoration owner has actually left maintenance.
+				probeGate.Resume()
+			}
+		},
+		QuiesceWorkers: func() error {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := probeGate.Pause(probeCtx); err != nil {
+				return fmt.Errorf("restore: drain database probe: %w", err)
+			}
+			return pauseRiver()
+		},
+		ResumeWorkers: func() error { return riverLife.resume(riverReady()) },
+		ShutdownPool:  func() {},
+		StopScheduler: func() {},
 		CloseDB: func() error {
-			return nil
+			return drainRestoreBun(db)
 		},
 		ReconnectDB: func() (*bun.DB, error) {
-			backupSvc.SetDB(db)
+			pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := reconnectRestoreBun(pingCtx, db); err != nil {
+				return nil, err
+			}
 			return db, nil
 		},
 		RebuildServices: func(newDB *bun.DB) error {
-			_ = riverClient.Stop(context.Background()) //nolint:errcheck // best-effort stop during DB rebuild; nowhere to surface
-			pgxPool.Close()
-
-			newPgxPool, err := openPgxPool(context.Background(), resolvedDatabaseURL)
-			if err != nil {
-				return fmt.Errorf("RebuildServices: pgxpool: %w", err)
+			// Router, workers and notification code already hold the original
+			// client and DB pointers. Do not replace them with detached clients.
+			if newDB != db {
+				return fmt.Errorf("restore returned an unexpected database handle")
 			}
-
-			newEpicClient := epicgamesstoresvc.NewClient(cfg.LegendaryWorkDir)
-			newPSNClient := playstationstoresvc.NewClient()
-			newDispatchSync := &tasks.DispatchSyncWorker{
-				DB:      newDB,
-				Adapter: buildAdapterFactory(newDB, encrypter, newEpicClient, newPSNClient),
+			pgxPool.Reset()
+			pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := pgxPool.Ping(pingCtx); err != nil {
+				return fmt.Errorf("restore: renew River connections: %w", err)
 			}
-			newMetaDispatch := &tasks.MetadataRefreshDispatchWorker{
-				DB:         newDB,
-				IGDBClient: igdbClient,
-				MinAge:     cfg.MetadataRefreshMinAgeDuration(),
-			}
-			newCheckSyncs := &scheduler.CheckPendingSyncsWorker{DB: newDB}
-			newRescueOrphaned := &scheduler.RescueOrphanedPendingItemsWorker{DB: newDB}
-			newIGDBMatch := &tasks.IGDBMatchWorker{DB: newDB, IGDBClient: igdbClient}
-			newUserGame := &tasks.UserGameWorker{DB: newDB, IGDBClient: igdbClient}
-			newImportMatch := &tasks.ImportMatchWorker{DB: newDB, IGDBClient: igdbClient}
-			newStoreLinkDispatch := &tasks.StoreLinkRefreshDispatchWorker{DB: newDB}
-			newStoreLinkItem := &tasks.StoreLinkRefreshItemWorker{DB: newDB, ResolverFor: buildStoreLinkResolverFactory(newDB, encrypter, newPSNClient)}
-
-			newWorkers := river.NewWorkers()
-			river.AddWorker(newWorkers, &tasks.ImportItemWorker{DB: newDB, IGDBClient: igdbClient, StoragePath: cfg.StoragePath})
-			river.AddWorker(newWorkers, &tasks.ExportJSONWorker{DB: newDB, StoragePath: cfg.StoragePath})
-			river.AddWorker(newWorkers, &tasks.ExportCSVWorker{DB: newDB, StoragePath: cfg.StoragePath})
-			xboxBackend := xboxnetwork.NewBackend(newDB, encrypter, cfg)
-			xboxBackend.SetCatalog(igdbClient)
-			river.AddWorker(newWorkers, &tasks.XboxWorker{Backend: xboxBackend})
-			river.AddWorker(newWorkers, &tasks.XboxAuthorizationWorker{Backend: xboxBackend})
-			river.AddWorker(newWorkers, newDispatchSync)
-			river.AddWorker(newWorkers, newIGDBMatch)
-			river.AddWorker(newWorkers, newUserGame)
-			river.AddWorker(newWorkers, newImportMatch)
-			river.AddWorker(newWorkers, &tasks.ImportFinalizeWorker{DB: newDB, IGDBClient: igdbClient, StoragePath: cfg.StoragePath})
-			river.AddWorker(newWorkers, newMetaDispatch)
-			river.AddWorker(newWorkers, newStoreLinkDispatch)
-			river.AddWorker(newWorkers, newStoreLinkItem)
-			river.AddWorker(newWorkers, &tasks.MetadataRefreshItemWorker{DB: newDB, IGDBClient: igdbClient, StoragePath: cfg.StoragePath})
-			river.AddWorker(newWorkers, &tasks.MetadataFetchWorker{DB: newDB, IGDBClient: igdbClient, StoragePath: cfg.StoragePath})
-			river.AddWorker(newWorkers, &scheduler.CleanupOldJobsWorker{DB: newDB})
-			river.AddWorker(newWorkers, &scheduler.CleanupExportsWorker{DB: newDB})
-			river.AddWorker(newWorkers, &scheduler.CleanupUnreferencedGamesWorker{DB: newDB})
-			river.AddWorker(newWorkers, &scheduler.CleanupExpiredSessionsWorker{DB: newDB})
-			river.AddWorker(newWorkers, &scheduler.CleanupStaleJobsWorker{DB: newDB})
-			river.AddWorker(newWorkers, &scheduler.CleanupSyncChangesWorker{DB: newDB})
-			river.AddWorker(newWorkers, newCheckSyncs)
-			river.AddWorker(newWorkers, newRescueOrphaned)
-			river.AddWorker(newWorkers, &scheduler.CheckScheduledBackupWorker{DB: newDB, BackupSvc: backupSvc})
-			river.AddWorker(newWorkers, &notify.NotifyWorker{DB: newDB, Encrypter: encrypter, Sender: notify.NewShoutrrrSender()})
-			river.AddWorker(newWorkers, &notify.PruneEventsWorker{DB: newDB})
-			river.AddWorker(newWorkers, &scheduler.CheckForUpdatesWorker{
-				DB:             newDB,
-				State:          updateState,
-				Client:         updateClient,
-				RunningVersion: version,
-				Enabled:        cfg.UpdateCheckEnabled,
-			})
-
-			newClient, err := river.NewClient(riverpgxv5.New(newPgxPool), &river.Config{
-				Logger:  logging.RiverLogger(),
-				Workers: newWorkers,
-				Queues: map[string]river.QueueConfig{
-					river.QueueDefault:         {MaxWorkers: cfg.WorkerCount},
-					tasks.QueueMetadataRefresh: {MaxWorkers: cfg.MetadataRefreshWorkers},
-					tasks.QueuePlayStationSync: {MaxWorkers: 1},
-				},
-				PeriodicJobs: scheduler.BuildPeriodicJobs(cfg, staleThreshold),
-				Middleware: []rivertype.Middleware{
-					otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
-						MeterProvider:  obs.MeterProvider,
-						TracerProvider: obs.TracerProvider,
-						DurationUnit:   "s",
-					}),
-					logging.NewWorkerMiddleware(quietJobKinds...),
-				},
-				ErrorHandler: &logging.WorkerErrorHandler{},
-			})
-			if err != nil {
-				slog.ErrorContext(ctx, "serve: river client init failed (rebuild)", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-				return fmt.Errorf("RebuildServices: river.NewClient: %w", err)
-			}
-
-			newDispatchSync.RiverClient = newClient
-			newMetaDispatch.RiverClient = newClient
-			newStoreLinkDispatch.RiverClient = newClient
-			newCheckSyncs.RiverClient = newClient
-			newRescueOrphaned.RiverClient = newClient
-			newIGDBMatch.RiverClient = newClient
-			newUserGame.RiverClient = newClient
-			newImportMatch.RiverClient = newClient
-
-			if err := newClient.Start(riverCtx); err != nil {
-				return fmt.Errorf("RebuildServices: River start: %w", err)
-			}
-
-			riverClient = newClient
-			notify.SetRiverClient(riverClient)
-			pgxPool = newPgxPool
-			slog.Info("services rebuilt after restore")
+			// ResumeWorkers runs only after ReinitMigrator succeeds.
 			return nil
 		},
 		ReinitMigrator: func(db *bun.DB) error {
@@ -476,7 +435,15 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			// to a working, Ready app rather than the /migrate adopt page. A
 			// same-version dump is a no-op. An un-adoptable backup can't reach
 			// here — the restore floor gate rejects it before applying.
-			return migrator.ReinitAfterRestore(context.Background(), db)
+			if err := migrator.ReinitAfterRestore(context.Background(), db); err != nil {
+				return err
+			}
+			if migrator.State() != migrate.AppStateReady {
+				return fmt.Errorf("restore: migrations not ready: %s", migrator.State())
+			}
+			verifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return backup.VerifyRestoredAuth(verifyCtx, db)
 		},
 		SetAppState: func(state string) {
 			if state == "db_unavailable" {
@@ -494,30 +461,44 @@ func runServe(cmd *cobra.Command, _ []string) error {
 
 	e := api.New(encrypter, cfg, migrator, db, resolvedDatabaseURL, igdbClient, backupSvc, restoreCallbacks, version, commit, updateState, riverClient)
 
-	// StartDBProbe — polls every 5s, calls initAppState on recovery.
-	migrator.StartDBProbe(shutdownCtx, db, initAppState)
+	if err := completeStartupRecovery(ctx, startupRecovery, db, migrator, pgxPool.Ping); err != nil {
+		return err
+	}
+	if startupRecovery.State() != backup.RecoveryInactive {
+		slog.Info("interrupted restore recovery complete", "state", startupRecovery.State())
+	}
+	// Release only after durable recovery completion, before admitting HTTP
+	// or running a background probe, worker, or scheduled backup.
+	startupRecovery.Close()
 
-	// River start gate — waits for Ready && !NeedsSetup. The gate watches
-	// shutdownCtx so it stops polling if the process is shutting down, but starts
-	// River on riverCtx so SIGTERM doesn't hard-cancel jobs the moment they begin.
-	go func(watchCtx, riverCtx context.Context) {
+	// StartDBProbe — polls every 5s, calls initAppState on recovery.
+	migrator.StartDBProbeWithGate(shutdownCtx, db, initAppState, probeGate)
+
+	// One watcher, one client, serialized with restore and shutdown. It remains
+	// available after setup or a restore that leaves setup incomplete.
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
 		for {
-			select {
-			case <-watchCtx.Done():
+			if shutdownCtx.Err() != nil {
 				return
-			default:
 			}
-			if migrator.State() == migrate.AppStateReady && !migrator.NeedsSetup() {
-				reconcileOrphanedDispatchJobs(context.Background(), db)
-				if err := riverClient.Start(riverCtx); err != nil {
-					slog.Error("failed to start River client", logging.KeyErr, err)
-				}
+			started, err := riverLife.tryStart(func() bool {
+				return !maint.IsMaintenanceMode() && riverReady()
+			}, func() { reconcileOrphanedDispatchJobs(context.Background(), db) })
+			if err != nil {
+				slog.Error("failed to start River client", logging.KeyErr, err)
+			}
+			if started {
 				slog.Info("app ready — River client started")
-				return
 			}
-			time.Sleep(2 * time.Second)
+			select {
+			case <-shutdownCtx.Done():
+				return
+			case <-ticker.C:
+			}
 		}
-	}(shutdownCtx, riverCtx)
+	}()
 
 	if cfg.PprofEnabled {
 		startPprofServer(cfg.PprofAddr)
@@ -541,15 +522,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// Stop lets each in-flight job finish its current unit of work, bounded by
 	// riverDrainTimeout. If the drain budget is exceeded, escalate to StopAndCancel
 	// so a stuck job can't hold shutdown past the Kubernetes grace period.
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), riverDrainTimeout)
-	defer drainCancel()
-	if err := riverClient.Stop(drainCtx); err != nil {
-		slog.Warn("River graceful drain exceeded budget — cancelling in-flight jobs", logging.KeyErr, err)
-		hardCtx, hardCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer hardCancel()
-		if err := riverClient.StopAndCancel(hardCtx); err != nil {
-			slog.Warn("River hard stop", logging.KeyErr, err)
-		}
+	if err := riverLife.shutdown(riverDrainTimeout, 3*time.Second); err != nil {
+		slog.Warn("River shutdown incomplete", logging.KeyErr, err)
 	}
 
 	// Flush and stop the providers last (tracer first, then meter) so in-flight

@@ -19,6 +19,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/drzero42/nexorious/internal/backup"
 	"github.com/drzero42/nexorious/internal/config"
 	"github.com/drzero42/nexorious/internal/migrate"
 )
@@ -126,11 +127,38 @@ func runMigrate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	// Migration-only init containers must be able to finalize safe recovery
+	// before serve starts. Hold the same lease throughout this command.
+	startupRecovery, releaseLifecycle, err := beginStartupRestoreRecovery(cmd.Context(), cfg)
+	if err != nil {
+		return err
+	}
+	defer releaseLifecycle()
+	defer startupRecovery.Close()
+
 	db := openBunDB(cfg.DatabaseURL)
 	defer func() { _ = db.Close() }()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	if startupRecovery.State() != backup.RecoveryInactive {
+		migrator := migrate.NewMigrator(db)
+		if err := recoverStartupDatabase(ctx, db, migrator); err != nil {
+			return err
+		}
+		pool, err := openPgxPool(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return fmt.Errorf("%w: recovery River pool: %w", backup.ErrRestoreStartupBlocked, err)
+		}
+		defer pool.Close()
+		if err := completeStartupRecovery(ctx, startupRecovery, db, migrator, pool.Ping); err != nil {
+			return err
+		}
+		slog.Info("interrupted restore recovery complete", "state", startupRecovery.State())
+		fmt.Println("Recovery and migrations complete.")
+		return nil
+	}
 
 	// Retry the initial connection — useful when running as a Kubernetes
 	// initContainer where the database pod may still be starting up.
@@ -168,6 +196,14 @@ func runMigrateStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+
+	// Keep the backup operation lease for this database command. An
+	// unresolved restoration requires recovery, not normal DB access.
+	releaseStartup, err := acquireStartupRestoreGuard(cmd.Context(), cfg)
+	if err != nil {
+		return err
+	}
+	defer releaseStartup()
 
 	db := openBunDB(cfg.DatabaseURL)
 	defer func() { _ = db.Close() }()

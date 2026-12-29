@@ -109,6 +109,9 @@ func New(encrypter *crypto.Encrypter, cfg *config.Config, migrator *migrate.Migr
 
 	registerObservabilityMiddleware(e)
 
+	// Maintenance admission must wrap all state gates and auth middleware.
+	e.Use(maint.MaintenanceMiddleware())
+
 	// Gate 1: DB unavailable — redirect everything except /db-error, /health, /metrics, and /static/app.css
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
@@ -170,9 +173,6 @@ func New(encrypter *crypto.Encrypter, cfg *config.Config, migrator *migrate.Migr
 		}
 	})
 
-	// Gate 4: Maintenance mode — blocks most requests during restore
-	e.Use(maint.MaintenanceMiddleware())
-
 	if len(cfg.CORSOrigins) > 0 {
 		e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 			AllowOrigins:     cfg.CORSOrigins,
@@ -233,7 +233,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 	e.GET("/db-error", dh.HandleDBError)
 
 	// Shared stylesheet for /migrate, /db-error, /setup.
-	// Must be allow-listed by every state gate (see Gate 1/2/3/4 above and the maintenance middleware).
+	// Must be allow-listed by every state gate (see state gates above and the maintenance middleware).
 	e.GET("/static/app.css", func(c *echo.Context) error {
 		f, err := ui.SharedBox.Open("shared/app.css")
 		if err != nil {

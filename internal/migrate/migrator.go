@@ -442,6 +442,12 @@ func (mg *Migrator) SetProbeIntervalForTest(d time.Duration) {
 }
 
 func (mg *Migrator) StartDBProbe(ctx context.Context, db *bun.DB, onRecovery func(context.Context) error) {
+	mg.StartDBProbeWithGate(ctx, db, onRecovery, nil)
+}
+
+// StartDBProbeWithGate protects the entire tick, including state detection and
+// the recovery callback, not just the PostgreSQL ping.
+func (mg *Migrator) StartDBProbeWithGate(ctx context.Context, db *bun.DB, onRecovery func(context.Context) error, gate *DBProbeGate) {
 	interval := mg.probeInterval
 	if interval <= 0 {
 		interval = 5 * time.Second
@@ -455,27 +461,38 @@ func (mg *Migrator) StartDBProbe(ctx context.Context, db *bun.DB, onRecovery fun
 				return
 			case <-ticker.C:
 			}
-			pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			err := db.PingContext(pingCtx)
-			cancel()
-
-			if err != nil {
-				if AppState(mg.state.Load()) != AppStateDBUnavailable {
-					mg.prevState.Store(mg.state.Load())
-					mg.state.Store(int32(AppStateDBUnavailable))
-					mg.lastUnavailableAt.Store(time.Now())
-					slog.WarnContext(ctx, "database unavailable", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-				}
+			if ctx.Err() != nil {
+				return
+			}
+			if gate == nil {
+				mg.probeDBOnce(ctx, db, onRecovery)
 			} else {
-				if AppState(mg.state.Load()) == AppStateDBUnavailable {
-					prev := AppState(mg.prevState.Load())
-					if err := mg.recoverFromUnavailable(ctx, db, prev, onRecovery); err != nil {
-						slog.ErrorContext(ctx, "db probe: recovery failed, remaining in DBUnavailable", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
-					}
-				}
+				gate.TryRun(func() { mg.probeDBOnce(ctx, db, onRecovery) })
 			}
 		}
 	}()
+}
+
+func (mg *Migrator) probeDBOnce(ctx context.Context, db *bun.DB, onRecovery func(context.Context) error) {
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	err := db.PingContext(pingCtx)
+	cancel()
+
+	if err != nil {
+		if AppState(mg.state.Load()) != AppStateDBUnavailable {
+			mg.prevState.Store(mg.state.Load())
+			mg.state.Store(int32(AppStateDBUnavailable))
+			mg.lastUnavailableAt.Store(time.Now())
+			slog.WarnContext(ctx, "database unavailable", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+		}
+	} else {
+		if AppState(mg.state.Load()) == AppStateDBUnavailable {
+			prev := AppState(mg.prevState.Load())
+			if err := mg.recoverFromUnavailable(ctx, db, prev, onRecovery); err != nil {
+				slog.ErrorContext(ctx, "db probe: recovery failed, remaining in DBUnavailable", logging.KeyErr, err, logging.Cat(logging.CategoryDB))
+			}
+		}
+	}
 }
 
 func (mg *Migrator) recoverFromUnavailable(ctx context.Context, db *bun.DB, prev AppState, onRecovery func(context.Context) error) error {

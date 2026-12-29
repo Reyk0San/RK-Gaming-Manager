@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -43,6 +44,10 @@ func (w *CheckScheduledBackupWorker) Work(ctx context.Context, _ *river.Job[Chec
 		return nil
 	}
 	id, err := w.BackupSvc.CreateBackup("scheduled")
+	if errors.Is(err, backup.ErrOperationInProgress) {
+		slog.InfoContext(ctx, "scheduled backup deferred: backup operation in progress")
+		return nil // leave last_backup_at unchanged for the next polling cycle
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "scheduled backup failed", logging.KeyErr, err)
 		notify.Emit(ctx, w.DB, notify.EmitParams{

@@ -284,7 +284,9 @@ func TestRestoreBackup(t *testing.T) {
 		t.Fatalf("CreateBackup: %v", err)
 	}
 
-	_, _ = db.ExecContext(ctx, "INSERT INTO users (id) VALUES ('will-be-restored')")
+	if _, err := db.ExecContext(ctx, "INSERT INTO users (id,username,password_hash) VALUES ('will-be-restored','will-be-restored','x')"); err != nil {
+		t.Fatal(err)
+	}
 
 	var restoredDB *bun.DB
 	restoreOpts := backup.RestoreOpts{
