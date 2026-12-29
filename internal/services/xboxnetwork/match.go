@@ -224,7 +224,10 @@ func (b *Backend) match(ctx context.Context, tx bun.Tx, c activeConnection, w wo
 	if level == "certain" && (title.ManualHistory || title.PlatformConflict || !fullSearch && title.Confirmed != choices[0].ID) {
 		level = "probable"
 	}
-	data, _ := json.Marshal(choices)
+	data, err := json.Marshal(choices)
+	if err != nil {
+		return 0, "", 0, err
+	}
 	result, err := tx.NewRaw(`UPDATE xbox_titles SET match_key=?,matched_at=now(),match_level=CASE WHEN match_level='manual' THEN match_level ELSE ? END,candidates=?::jsonb WHERE account_id=? AND title_id=? AND manual_igdb_id IS NULL AND EXISTS (SELECT 1 FROM external_games e WHERE e.id=xbox_titles.external_game_id AND e.resolved_igdb_id IS NULL)`, title.Key, level, string(data), c.AccountID, w.TitleID).Exec(ctx)
 	if err == nil && level == "certain" {
 		n, e := result.RowsAffected()

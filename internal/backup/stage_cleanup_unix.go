@@ -9,5 +9,5 @@ import (
 
 func archiveStageOwnedByProcess(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && uint64(stat.Uid) == uint64(os.Geteuid())
+	return ok && int64(stat.Uid) == int64(os.Geteuid())
 }

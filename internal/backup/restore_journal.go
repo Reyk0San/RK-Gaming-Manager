@@ -91,7 +91,7 @@ func ReadRestoreJournal(dir string) (*RestoreJournal, error) {
 	if !info.Mode().IsRegular() || info.Size() > limit {
 		return nil, errors.New("invalid restore journal file")
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // G304: fixed journal filename in trusted backup directory; regular-file and size checks precede opening
 	if err != nil {
 		return nil, err
 	}
@@ -140,13 +140,14 @@ func writeRestoreJournal(dir string, j RestoreJournal) error {
 		if previous != j {
 			return errors.New("restore journal identity changed")
 		}
-		if !((old.Phase == RestorePhasePrepared && j.Phase == RestorePhaseApplying) ||
+		validTransition := ((old.Phase == RestorePhasePrepared && j.Phase == RestorePhaseApplying) ||
 			(old.Phase == RestorePhaseApplying && j.Phase == RestorePhaseCommitted) ||
 			(old.Phase == RestorePhaseCommitted && j.Phase == RestorePhaseCompleted) ||
 			(old.Phase == RestorePhasePrepared && j.Phase == RestorePhaseAborted) ||
 			(old.Phase == RestorePhaseCommitted && j.Phase == RestorePhaseDataRecovered) ||
 			(old.Phase == RestorePhaseAborted && j.Phase == RestorePhaseAbortedCompleted) ||
-			(old.Phase == RestorePhaseDataRecovered && j.Phase == RestorePhaseCompleted)) {
+			(old.Phase == RestorePhaseDataRecovered && j.Phase == RestorePhaseCompleted))
+		if !validTransition {
 			return errors.New("invalid restore journal transition")
 		}
 	}
@@ -168,7 +169,7 @@ func writeRestoreJournal(dir string, j RestoreJournal) error {
 	if err := os.Rename(name, filepath.Join(dir, RestoreJournalFile)); err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) //nolint:gosec // G304: trusted journal directory opened for durability sync
 	if err != nil {
 		return err
 	}
@@ -190,7 +191,7 @@ func (s *Service) advanceRestoreJournal(j *RestoreJournal, phase string) error {
 // not to a potentially mutable source pathname. Both staging directories
 // are private and separate so the extractor sees exactly one archive root.
 func snapshotRestoreArchive(source, destination string) (string, error) {
-	in, err := os.Open(source)
+	in, err := os.Open(source) //nolint:gosec // G304: restore source selected within trusted backup directory; snapshot bound to SHA-256 proof
 	if err != nil {
 		return "", err
 	}
@@ -199,7 +200,7 @@ func snapshotRestoreArchive(source, destination string) (string, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", errors.New("restore source is not a regular file")
 	}
-	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // G304: exclusive creation of snapshot in private restore staging directory
 	if err != nil {
 		return "", err
 	}

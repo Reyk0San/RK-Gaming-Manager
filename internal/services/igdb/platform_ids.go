@@ -14,7 +14,10 @@ func EncodePlatformIDs(ids []int) *string {
 	if len(ids) == 0 {
 		return nil
 	}
-	data, _ := json.Marshal(ids) // A slice of integers always marshals.
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return nil
+	}
 	value := string(data)
 	return &value
 }

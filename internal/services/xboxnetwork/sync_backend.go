@@ -25,7 +25,7 @@ type workItem struct {
 
 func (b *Backend) Queue(ctx context.Context, user string) error {
 	if !b.Enabled() {
-		return errors.New("Xbox unavailable")
+		return errors.New("xbox unavailable")
 	}
 	var found string
 	return b.db.NewRaw(`UPDATE xbox_connections SET next_sync=CASE WHEN EXISTS (SELECT 1 FROM xbox_sync_runs r WHERE r.epoch=xbox_connections.epoch AND r.status='running') THEN next_sync ELSE greatest(now(),retry_after) END WHERE user_id=? AND refresh_cipher IS NOT NULL RETURNING epoch`, user).Scan(ctx, &found)
@@ -135,7 +135,10 @@ func (b *Backend) SyncBatch(ctx context.Context) error {
 				return err
 			}
 			if i == 0 && !profileFresh {
-				profile, _ := json.Marshal(id.Profile)
+				profile, marshalErr := json.Marshal(id.Profile)
+				if marshalErr != nil {
+					return marshalErr
+				}
 				if _, err = tx.NewRaw(`UPDATE xbox_connections SET profile=?::jsonb WHERE epoch=?`, string(profile), conn.Epoch).Exec(ctx); err != nil {
 					return err
 				}

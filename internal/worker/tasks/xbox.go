@@ -22,7 +22,7 @@ type XboxWorker struct {
 func (*XboxWorker) Timeout(*river.Job[XboxTickArgs]) time.Duration { return 4 * time.Minute }
 func (w *XboxWorker) Work(ctx context.Context, _ *river.Job[XboxTickArgs]) error {
 	if err := w.Backend.SyncBatch(ctx); err != nil {
-		return errors.New("Xbox background operation failed")
+		return errors.New("xbox background operation failed")
 	}
 	return nil
 }
@@ -41,7 +41,7 @@ func (*XboxAuthorizationWorker) Timeout(*river.Job[XboxAuthorizationArgs]) time.
 }
 func (w *XboxAuthorizationWorker) Work(ctx context.Context, _ *river.Job[XboxAuthorizationArgs]) error {
 	if err := w.Backend.PollAuthorization(ctx); err != nil {
-		return errors.New("Xbox authorization poll failed")
+		return errors.New("xbox authorization poll failed")
 	}
 	return nil
 }

@@ -532,7 +532,7 @@ func (s *Service) applyRetentionLocked(retentionMode string, retentionValue int)
 // --- Helper functions ---
 
 func checksumFile(path string) (string, int64, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // G304: checksum input derived from internal backup or recovery paths
 	if err != nil {
 		return "", 0, err
 	}
@@ -559,7 +559,7 @@ func checksumDir(dir string) (string, int, int64, error) {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		f, err := os.Open(path)
+		f, err := os.Open(path) //nolint:gosec // G304: checksum input derived from internal backup or recovery paths
 		if err != nil {
 			return err
 		}
@@ -734,7 +734,7 @@ func prepareVerifiedArchive(archivePath, tmpDir, maxMigration, minMigration stri
 		return "", nil, fmt.Errorf("archive must contain one backup directory")
 	}
 	dir := filepath.Join(tmpDir, entries[0].Name())
-	manifestFile, err := os.Open(filepath.Join(dir, "manifest.json"))
+	manifestFile, err := os.Open(filepath.Join(dir, "manifest.json")) //nolint:gosec // G304: fixed manifest filename inside privately extracted and path-validated archive
 	if err != nil {
 		return "", nil, fmt.Errorf("open extracted manifest: %w", err)
 	}

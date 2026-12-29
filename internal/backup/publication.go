@@ -27,7 +27,7 @@ func newBackupID() (string, error) {
 // final archive may already exist, and must never be overwritten or retried.
 func publishArchive(final string, write func(io.Writer) error, validate func(string) error) error {
 	parent := filepath.Dir(final)
-	dir, err := os.Open(parent)
+	dir, err := os.Open(parent) //nolint:gosec // G304: parent is the configured backup publication directory
 	if err != nil {
 		return fmt.Errorf("open archive directory: %w", err)
 	}
@@ -78,7 +78,7 @@ func publishArchive(final string, write func(io.Writer) error, validate func(str
 // subsequently reopened by the publisher.
 func (s *Service) publishUploadedArchive(src, dest string, opts RestoreOpts) error {
 	return publishArchive(dest, func(w io.Writer) error {
-		f, err := os.Open(src)
+		f, err := os.Open(src) //nolint:gosec // G304: source is the server-created temporary upload; private copy validated before publication
 		if err != nil {
 			return err
 		}

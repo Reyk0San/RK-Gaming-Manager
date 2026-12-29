@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 
 	"github.com/drzero42/nexorious/internal/enum"
 	"github.com/uptrace/bun"
@@ -15,6 +16,9 @@ func PreparePlatformLink(ctx context.Context, tx bun.Tx, user string, game int, 
 	input := PlatformInput{Platform: &platform, Storefront: &storefront}
 	if err = validatePlatformRefs(ctx, tx, []PlatformInput{input}); err != nil {
 		return "", false, err
+	}
+	if game < math.MinInt32 || game > math.MaxInt32 {
+		return "", false, ErrValidation
 	}
 	ug, _, err := upsertUserGame(ctx, tx, AcquireParams{UserID: user, GameID: int32(game), Mode: ModeImport})
 	if err != nil {

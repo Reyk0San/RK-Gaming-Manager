@@ -10,7 +10,7 @@ import (
 
 var (
 	ErrInvalidSelection = errors.New("incompatible Xbox selection")
-	ErrSelectionChanged = errors.New("Xbox connection or selection changed")
+	ErrSelectionChanged = errors.New("xbox connection or selection changed")
 )
 
 type DiscoveryQuery struct {

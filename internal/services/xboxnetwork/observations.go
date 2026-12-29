@@ -73,7 +73,7 @@ func achievement(raw json.RawMessage, title string) (observation, bool) {
 	for _, reward := range a.Rewards {
 		if strings.EqualFold(reward.Type, "Gamerscore") {
 			v, e := strconv.ParseUint(reward.Value, 10, 31)
-			if e != nil || v > math.MaxInt32-uint64(points) {
+			if e != nil || int64(v)+int64(points) > math.MaxInt32 {
 				return observation{}, false
 			}
 			points += int(v)
@@ -211,7 +211,10 @@ func (b *Backend) step(ctx context.Context, tx bun.Tx, c activeConnection, heade
 			}
 			id = o.SCID + "/" + o.ID
 			if !ids[id] {
-				payload, _ := json.Marshal(o)
+				payload, marshalErr := json.Marshal(o)
+				if marshalErr != nil {
+					return code, "", 0, marshalErr
+				}
 				_, err = tx.NewRaw(`INSERT INTO xbox_achievement_stage(run_id,title_id,item_key,item) VALUES(?,?,?,?::jsonb) ON CONFLICT DO NOTHING`, w.RunID, w.TitleID, id, string(payload)).Exec(ctx)
 			}
 		} else {
@@ -257,13 +260,22 @@ func (b *Backend) step(ctx context.Context, tx bun.Tx, c activeConnection, heade
 			return code, "safety_limit", 0, nil
 		}
 		cursors = append(cursors, next)
-		cs, _ := json.Marshal(cursors)
-		seen, _ := json.Marshal(prior)
+		cs, marshalErr := json.Marshal(cursors)
+		if marshalErr != nil {
+			return code, "", 0, marshalErr
+		}
+		seen, marshalErr := json.Marshal(prior)
+		if marshalErr != nil {
+			return code, "", 0, marshalErr
+		}
 		_, err = tx.NewRaw(`UPDATE xbox_sync_work SET cursor_value=?,cursors=ARRAY(SELECT jsonb_array_elements_text(?::jsonb)),seen_ids=ARRAY(SELECT jsonb_array_elements_text(?::jsonb)),expected=?,due=now(),retries=0 WHERE run_id=? AND kind=? AND title_id=?`, next, string(cs), string(seen), expected, w.RunID, w.Kind, w.TitleID).Exec(ctx)
 		return code, "", 0, err
 	}
 	if w.Kind == "detail" {
-		order, _ := json.Marshal(prior)
+		order, marshalErr := json.Marshal(prior)
+		if marshalErr != nil {
+			return code, "", 0, marshalErr
+		}
 		_, err = tx.NewRaw(`UPDATE xbox_titles t SET achievements=s.items,earned=s.earned,possible=s.total,score=s.score,max_score=s.max_score,achievement_status='complete',achievements_at=now()
  FROM (SELECT coalesce(jsonb_agg(item ORDER BY provider.ord),'[]'::jsonb) items,count(*) FILTER(WHERE (item->>'unlocked')::boolean) earned,count(*) total,
  CASE WHEN count(*) FILTER(WHERE (item->>'unlocked')::boolean AND item->>'gamerscore' IS NULL)=0 THEN
@@ -380,7 +392,10 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 	if year := releaseYear(t.ReleaseDate); year != "" {
 		meta["release_year"] = year
 	}
-	metadata, _ := json.Marshal(meta)
+	metadata, marshalErr := json.Marshal(meta)
+	if marshalErr != nil {
+		return "", marshalErr
+	}
 	var external string
 	err := tx.NewRaw(`INSERT INTO external_games(id,user_id,storefront,external_id,title,source_metadata) VALUES(?,?,'microsoft-store',?,?,?::jsonb)
  ON CONFLICT(user_id,storefront,external_id) DO UPDATE SET title=excluded.title,updated_at=now(),source_metadata=CASE WHEN (excluded.source_metadata->>'product_conflict')='true' OR (external_games.source_metadata->>'product_conflict')='true' OR (excluded.source_metadata->>'product_id' IS NOT NULL AND external_games.source_metadata->>'product_id'<>excluded.source_metadata->>'product_id') THEN (coalesce(external_games.source_metadata,'{}')-'product_id') || '{"product_conflict":"true"}'::jsonb ELSE coalesce(external_games.source_metadata,'{}')||excluded.source_metadata END RETURNING id`, uuid.NewString(), c.UserID, "xbox:"+c.AccountID+":"+id, t.Name, string(metadata)).Scan(ctx, &external)
@@ -394,8 +409,14 @@ func saveTitle(ctx context.Context, tx bun.Tx, c activeConnection, w workItem, r
 		}
 	}
 	devices, platformConflict := titlePlatforms(t.Name, rawDevices)
-	rawPlatforms, _ := json.Marshal(rawDevices)
-	platforms, _ := json.Marshal(devices)
+	rawPlatforms, marshalErr := json.Marshal(rawDevices)
+	if marshalErr != nil {
+		return "", marshalErr
+	}
+	platforms, marshalErr := json.Marshal(devices)
+	if marshalErr != nil {
+		return "", marshalErr
+	}
 	var scid *string
 	if clientIDPattern.MatchString(t.ServiceConfigID) {
 		v := strings.ToLower(t.ServiceConfigID)

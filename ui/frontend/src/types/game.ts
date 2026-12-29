@@ -73,7 +73,7 @@ export interface Game {
   updated_at: string;
 }
 
-export interface PlatformPlaytime {
+interface PlatformPlaytime {
   manual_hours: number | null;
   observed_hours: number | null;
   observed_at: string | null;
@@ -82,7 +82,7 @@ export interface PlatformPlaytime {
   historical?: boolean;
 }
 
-export interface PlatformAchievementProgress {
+interface PlatformAchievementProgress {
   manual_unlocked: number | null;
   manual_total: number | null;
   observed_unlocked: number | null;

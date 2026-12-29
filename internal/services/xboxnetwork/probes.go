@@ -323,12 +323,19 @@ func probeTitles(ctx context.Context, client *http.Client, r Report, xuid, auth 
 		}
 		if !p.stopped && p.ctx.Err() == nil {
 			// A public HEAD checks the localized link independently of the catalogue.
-			req, _ := http.NewRequestWithContext(p.ctx, http.MethodHead, "https://www.xbox.com/fr-FR/games/store/-/"+product, nil)
+			req, requestErr := http.NewRequestWithContext(p.ctx, http.MethodHead, "https://www.xbox.com/fr-FR/games/store/-/"+product, nil)
+			if requestErr != nil {
+				p.report.failure("store_link", 0, diagnostic("transport_error"))
+				break
+			}
 			resp, code, err := send(p.client, req)
 			if err != nil {
 				p.report.failure("store_link", code, err)
 			} else {
-				resp.Body.Close()
+				if closeErr := resp.Body.Close(); closeErr != nil {
+					p.report.failure("store_link", code, diagnostic("transport_error"))
+					break
+				}
 				switch code {
 				case 200:
 					r.record("store_link", code, "PASS", "French Store link reachable")

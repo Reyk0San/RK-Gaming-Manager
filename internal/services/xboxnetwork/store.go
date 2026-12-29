@@ -147,7 +147,8 @@ func (b *Backend) resolveStore(ctx context.Context, tx bun.Tx, c activeConnectio
 			var product catalogProduct
 			product, status, code, providerError = resolver.lookupProduct(ctx, candidateID)
 			catalogCalled = true
-			if status == "verified_fr" {
+			switch status {
+			case "verified_fr":
 				var platforms []string
 				if err := json.Unmarshal(row.Platforms, &platforms); err != nil {
 					return 0, "", 0, err
@@ -156,7 +157,7 @@ func (b *Backend) resolveStore(ctx context.Context, tx bun.Tx, c activeConnectio
 				if status == "verified_fr" {
 					id = candidateID
 				}
-			} else if status == "product_not_in_fr_catalogue" {
+			case "product_not_in_fr_catalogue":
 				status = "external_reference_not_in_fr_catalogue"
 			}
 		}

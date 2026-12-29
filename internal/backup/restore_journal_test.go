@@ -43,7 +43,7 @@ func bk02Journal(t *testing.T, f bk02SQLFixture, phase string) *backup.RestoreJo
 
 func TestBK02RestoreJournalRecordsCompletedCommit(t *testing.T) {
 	f := bk02NewSQLFixture(t, bk02ValidSQL)
-	err, maintenance, rebuilds := bk02RunSQLRestore(t, f, false)
+	maintenance, rebuilds, err := bk02RunSQLRestore(t, f, false)
 	if err != nil || maintenance || rebuilds != 1 {
 		t.Fatalf("restore failed: %v maintenance=%v rebuilds=%d", err, maintenance, rebuilds)
 	}
@@ -59,7 +59,7 @@ func TestBK02RestoreJournalRecordsCompletedCommit(t *testing.T) {
 
 func TestBK02RestoreJournalProtectsUnresolvedAttempt(t *testing.T) {
 	f := bk02NewSQLFixture(t, bk02FailedSQL)
-	err, maintenance, rebuilds := bk02RunSQLRestore(t, f, false)
+	maintenance, rebuilds, err := bk02RunSQLRestore(t, f, false)
 	if err == nil || !maintenance || rebuilds != 0 {
 		t.Fatalf("failure not gated: %v maintenance=%v rebuilds=%d", err, maintenance, rebuilds)
 	}

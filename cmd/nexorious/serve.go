@@ -374,7 +374,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 		if pgxPool.Stat().AcquiredConns() != 0 {
-			return fmt.Errorf("River pool still has acquired connections after drain")
+			return fmt.Errorf("river pool still has acquired connections after drain")
 		}
 		pgxPool.Reset()
 		return nil

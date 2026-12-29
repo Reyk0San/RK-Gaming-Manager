@@ -87,7 +87,7 @@ func (b *Backend) form(ctx context.Context, path string, params url.Values, dst 
 func (b *Backend) Start(ctx context.Context, user string) (Challenge, error) {
 	var c Challenge
 	if !b.Enabled() {
-		return c, errors.New("Xbox unavailable")
+		return c, errors.New("xbox unavailable")
 	}
 	// Reserve the session before the network call so disconnect and a newer
 	// challenge can invalidate an in-flight response.
@@ -211,7 +211,10 @@ func (b *Backend) PollAuthorization(ctx context.Context) error {
 		if err = detach(ctx, tx, row.UserID); err != nil {
 			return err
 		}
-		profile, _ := json.Marshal(identity.Profile)
+		profile, err := json.Marshal(identity.Profile)
+		if err != nil {
+			return err
+		}
 		_, err = tx.NewRaw(`INSERT INTO xbox_connections(user_id,account_id,epoch,generation,refresh_cipher,profile) VALUES(?,?,?,1,?,?::jsonb)`, row.UserID, account, uuid.NewString(), encrypted, string(profile)).Exec(ctx)
 		if err != nil {
 			return err

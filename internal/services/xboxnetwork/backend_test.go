@@ -542,7 +542,7 @@ func TestBackendLifecycle(t *testing.T) {
 		}
 		a, both := <-done, <-done
 		if a.err != nil || both.err != nil || a.data.PlatformID != both.data.PlatformID ||
-			!((a.data.Outcome == "imported" && both.data.Outcome == "ignored") || (both.data.Outcome == "imported" && a.data.Outcome == "ignored")) {
+			(a.data.Outcome != "imported" || both.data.Outcome != "ignored") && (both.data.Outcome != "imported" || a.data.Outcome != "ignored") {
 			t.Fatal(a.data, a.err, both.data, both.err)
 		}
 		pick.Platform, pick.Ownership = "xbox-one", ""

@@ -167,7 +167,7 @@ func bk02AssertOldState(t *testing.T, f bk02SQLFixture) {
 	}
 }
 
-func bk02RunSQLRestore(t *testing.T, f bk02SQLFixture, skipPreRestore bool) (error, bool, int) {
+func bk02RunSQLRestore(t *testing.T, f bk02SQLFixture, skipPreRestore bool) (bool, int, error) {
 	t.Helper()
 	maintenance := false
 	rebuilds := 0
@@ -188,7 +188,7 @@ func bk02RunSQLRestore(t *testing.T, f bk02SQLFixture, skipPreRestore bool) (err
 		MaxMigration:    bk02Migration,
 	}
 	err := f.svc.RestoreBackup(bk02SQLArchiveID, opts)
-	return err, maintenance, rebuilds
+	return maintenance, rebuilds, err
 }
 
 const bk02ValidSQL = "CREATE TABLE bk02_imported (value text NOT NULL);\nINSERT INTO bk02_imported VALUES ('first');\nINSERT INTO bk02_imported VALUES ('last');\n"
@@ -198,7 +198,7 @@ const bk02FailedSQL = "CREATE TABLE bk02_imported (value text NOT NULL);\nINSERT
 func TestBK02SQLRestoreValidControl(t *testing.T) {
 	f := bk02NewSQLFixture(t, bk02ValidSQL)
 	before := sha256.Sum256(bk02ReadFile(t, f.path))
-	err, maintenance, rebuilds := bk02RunSQLRestore(t, f, true)
+	maintenance, rebuilds, err := bk02RunSQLRestore(t, f, true)
 	if err != nil || maintenance || rebuilds != 1 {
 		t.Fatalf("valid control failed: err=%v maintenance=%v rebuilds=%d", err, maintenance, rebuilds)
 	}
@@ -221,7 +221,7 @@ func TestBK02SQLRestoreValidControl(t *testing.T) {
 func TestBK02SQLRestoreSetupFailureIsAtomic(t *testing.T) {
 	f := bk02NewSQLFixture(t, bk02FailedSQL)
 	before := sha256.Sum256(bk02ReadFile(t, f.path))
-	err, maintenance, rebuilds := bk02RunSQLRestore(t, f, true)
+	maintenance, rebuilds, err := bk02RunSQLRestore(t, f, true)
 	if err == nil {
 		t.Error("BK02: SQL failure incorrectly reported as success")
 	}
@@ -240,7 +240,7 @@ func TestBK02SQLRestoreSetupFailureIsAtomic(t *testing.T) {
 func TestBK02SQLRestoreAdminFailurePreservesState(t *testing.T) {
 	f := bk02NewSQLFixture(t, bk02FailedSQL)
 	before := sha256.Sum256(bk02ReadFile(t, f.path))
-	err, maintenance, rebuilds := bk02RunSQLRestore(t, f, false)
+	maintenance, rebuilds, err := bk02RunSQLRestore(t, f, false)
 	if err == nil {
 		t.Error("BK02: administrative restore incorrectly reported success")
 	}

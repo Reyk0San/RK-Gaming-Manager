@@ -136,7 +136,7 @@ func inspectAchievementURL(value string, counts map[string]int) (string, string)
 		default:
 			recordMedia(counts, "key", "other")
 		}
-		unexpected = unexpected || (key != "w" && key != "h" && !(wrapper && wrapped && (key == "url" || key == "format")))
+		unexpected = unexpected || (key != "w" && key != "h" && (!wrapper || !wrapped || (key != "url" && key != "format")))
 	}
 	switch {
 	case uri.Scheme == "":

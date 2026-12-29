@@ -89,10 +89,10 @@ func completeStartupRecovery(ctx context.Context, recovery *backup.StartupRecove
 			return fmt.Errorf("migrations not ready: %s", mg.State())
 		}
 		if err := db.PingContext(verifyCtx); err != nil {
-			return fmt.Errorf("Bun ping: %w", err)
+			return fmt.Errorf("bun ping: %w", err)
 		}
 		if err := pingRiver(verifyCtx); err != nil {
-			return fmt.Errorf("River pool ping: %w", err)
+			return fmt.Errorf("river pool ping: %w", err)
 		}
 		if state == backup.RecoveryCommitted {
 			// A committed restore must never resurrect archived credentials.

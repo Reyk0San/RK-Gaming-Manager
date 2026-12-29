@@ -73,7 +73,7 @@ func acquireBackupDirectoryFileLease(dir, name string) (func(), error) {
 		return nil, fmt.Errorf("create backup directory: %w", err)
 	}
 	path := filepath.Join(dir, name)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: fixed internal lock name in trusted backup directory; regular-file identity checked before locking
 	if err != nil {
 		return nil, fmt.Errorf("open backup operation lock: %w", err)
 	}

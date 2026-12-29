@@ -33,7 +33,7 @@ func TestSafeTransportErrors(t *testing.T) {
 		{"expired", x509.CertificateInvalidError{Reason: x509.Expired}, "tls_certificate_invalid"},
 		{"handshake", tls.RecordHeaderError{Msg: private}, "tls_handshake_failure"},
 		{"proxy", &net.OpError{Op: "proxyconnect", Err: errors.New(private)}, "proxy_failure"},
-		{"protocol", &http.ProtocolError{ErrorString: private}, "http_protocol_error"},
+		{"protocol", &http.ProtocolError{ErrorString: private}, "http_protocol_error"}, //nolint:staticcheck // SA1019: verify legacy protocol error classification
 		{"unknown", errors.New(private), "transport_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,7 +99,7 @@ func TestRealTLSAndRedirectFailures(t *testing.T) {
 
 func TestProxyConnectFailure(t *testing.T) {
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "SECRET", 407)
+		http.Error(w, "SECRET", http.StatusProxyAuthRequired)
 	}))
 	defer proxy.Close()
 	u, err := url.Parse(proxy.URL)

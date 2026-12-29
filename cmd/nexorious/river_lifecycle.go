@@ -58,7 +58,7 @@ func (l *riverLifecycle) pause(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.shuttingDown {
-		return errors.New("River shutdown in progress")
+		return errors.New("river shutdown in progress")
 	}
 	l.held = true
 	if l.possiblyRunning {
@@ -77,7 +77,7 @@ func (l *riverLifecycle) resume(ready bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.shuttingDown || !l.held || l.possiblyRunning {
-		return errors.New("River is not safely paused for resume")
+		return errors.New("river is not safely paused for resume")
 	}
 	if ready {
 		if err := l.startLocked(); err != nil {

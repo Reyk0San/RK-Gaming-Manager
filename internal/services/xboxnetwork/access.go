@@ -51,13 +51,13 @@ func request(ctx context.Context, client *http.Client, method, endpoint, content
 	}
 	// OAuth polling uses HTTP 400 for pending consent. Decode only that
 	// endpoint's structured result. Never include provider text in an error.
-	if resp.StatusCode != 200 && !(endpoint == identityURL+"token" && resp.StatusCode == 400) {
+	if resp.StatusCode != 200 && (endpoint != identityURL+"token" || resp.StatusCode != 400) {
 		if endpoint == identityURL+"devicecode" || endpoint == identityURL+"token" {
 			var payload struct {
 				Error string `json:"error"`
 			}
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-			if json.Unmarshal(data, &payload) == nil {
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			if readErr == nil && json.Unmarshal(data, &payload) == nil {
 				switch payload.Error {
 				case "invalid_client", "invalid_scope", "unauthorized_client", "access_denied", "invalid_grant", "invalid_request", "expired_token", "temporarily_unavailable":
 					return resp.StatusCode, diagnostic(payload.Error)
@@ -68,8 +68,10 @@ func request(ctx context.Context, client *http.Client, method, endpoint, content
 			switch resp.StatusCode {
 			case 400:
 				var rejection struct{ Code string }
-				data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-				_ = json.Unmarshal(data, &rejection)
+				data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
+				if readErr != nil || json.Unmarshal(data, &rejection) != nil {
+					return code, diagnostic("bad_request_unspecified")
+				}
 				switch strings.ToLower(rejection.Code) {
 				case "invalidargument", "invalidparameter":
 					return code, diagnostic("invalid_parameters")
@@ -158,7 +160,7 @@ func runAccess(ctx context.Context, client *http.Client, clientID string, showCo
 		status, err := request(ctx, client, "POST", identityURL+"token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), nil, &result)
 		if err != nil {
 			report.failure("oauth", status, err)
-			return fmt.Errorf("Microsoft token exchange: %w", err)
+			return fmt.Errorf("microsoft token exchange: %w", err)
 		}
 		if status == 200 && result.Access != "" && result.Error == "" {
 			report.record("oauth", status, "PASS", "consent completed")
@@ -207,7 +209,7 @@ func runAccess(ctx context.Context, client *http.Client, clientID string, showCo
 			default:
 				report.record("oauth", status, "ERROR", "device grant failed or expired")
 			}
-			return errors.New("Microsoft authorization expired or was refused")
+			return errors.New("microsoft authorization expired or was refused")
 		}
 	}
 	report.record("oauth", 0, "PARTIAL", "polling limit reached")
@@ -251,7 +253,7 @@ func readSessionIdentity(ctx context.Context, client *http.Client, access string
 	user, code, err := exchange(ctx, client, "https://user.auth.xboxlive.com/user/authenticate", "http://auth.xboxlive.com", map[string]any{"AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": "d=" + access})
 	if err != nil {
 		report.failure("user_token", code, err)
-		return fmt.Errorf("Xbox user token: %w", err)
+		return fmt.Errorf("xbox user token: %w", err)
 	}
 	report.record("user_token", code, "PASS", "token issued")
 	token, code, err := exchange(ctx, client, "https://xsts.auth.xboxlive.com/xsts/authorize", "http://xboxlive.com", map[string]any{"SandboxId": "RETAIL", "UserTokens": []string{user.Token}})
@@ -285,11 +287,11 @@ func readSessionIdentity(ctx context.Context, client *http.Client, access string
 	code, err = request(ctx, client, "GET", "https://profile.xboxlive.com/users/xuid("+account.XUID+")/profile/settings?settings=Gamertag,GameDisplayPicRaw,Gamerscore", "", nil, http.Header{"Authorization": {"XBL3.0 x=" + account.Hash + ";" + token.Token}, "X-Xbl-Contract-Version": {"3"}}, &profile)
 	if err != nil {
 		report.failure("identity", code, err)
-		return fmt.Errorf("Xbox profile: %w", err)
+		return fmt.Errorf("xbox profile: %w", err)
 	}
 	if len(profile.Users) != 1 || profile.Users[0].ID != account.XUID {
 		report.record("identity", code, "ERROR", "profile identity mismatch")
-		return errors.New("Xbox profile did not match the authorized account")
+		return errors.New("xbox profile did not match the authorized account")
 	}
 	report.record("identity", code, "PASS", "profile matches XSTS identity")
 	if identity != nil {

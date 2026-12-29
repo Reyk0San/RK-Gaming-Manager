@@ -183,7 +183,7 @@ func equalRecoveryTrees(a, b map[string]string) bool {
 }
 
 func syncRecoveryPath(path string) error {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // G304: internal recovery tree or configured storage directory opened for durability sync
 	if err != nil {
 		return err
 	}

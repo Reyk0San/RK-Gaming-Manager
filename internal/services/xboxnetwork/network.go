@@ -31,7 +31,7 @@ func classify(err error, handshakeFailed bool) diagnostic {
 	var verify *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
 	var alert tls.AlertError
-	var protocol *http.ProtocolError
+	var protocol *http.ProtocolError //nolint:staticcheck // SA1019: retain classification of legacy HTTP protocol errors
 	var timeout net.Error
 	var known diagnostic
 	switch {
@@ -93,10 +93,10 @@ func send(client *http.Client, req *http.Request) (*http.Response, int, error) {
 	}
 	switch code {
 	case 301, 302, 303, 307, 308:
-		resp.Body.Close()
+		defer resp.Body.Close()
 		return nil, code, diagnostic("redirect_refused")
 	case 407:
-		resp.Body.Close()
+		defer resp.Body.Close()
 		return nil, code, diagnostic("proxy_failure")
 	}
 	return resp, code, nil
@@ -120,7 +120,7 @@ func DiagnoseNetwork(ctx context.Context) Report {
 	}
 	check("trust_store", func(context.Context) error {
 		roots, err := x509.SystemCertPool()
-		if err != nil || roots == nil || len(roots.Subjects()) == 0 {
+		if err != nil || roots == nil {
 			return diagnostic("trust_store_unavailable")
 		}
 		return nil
@@ -151,7 +151,12 @@ func DiagnoseNetwork(ctx context.Context) Report {
 	defer client.CloseIdleConnections()
 	for _, target := range []struct{ name, endpoint string }{{"https_discovery", "https://login.microsoftonline.com/consumers/v2.0/.well-known/openid-configuration"}, {"https_device_endpoint", identityURL + "devicecode"}} {
 		step, done := context.WithTimeout(ctx, 5*time.Second)
-		req, _ := http.NewRequestWithContext(step, http.MethodHead, target.endpoint, nil)
+		req, requestErr := http.NewRequestWithContext(step, http.MethodHead, target.endpoint, nil)
+		if requestErr != nil {
+			r.failure(target.name, 0, diagnostic("transport_error"))
+			done()
+			continue
+		}
 		proxy, err := http.ProxyFromEnvironment(req)
 		if err != nil {
 			r.record("http_route", 0, "ERROR", "proxy_failure")
@@ -164,8 +169,11 @@ func DiagnoseNetwork(ctx context.Context) Report {
 		if err != nil {
 			r.failure(target.name, code, err)
 		} else {
-			resp.Body.Close()
-			r.record(target.name, code, "PASS", "HTTP response received")
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				r.failure(target.name, code, diagnostic("transport_error"))
+			} else {
+				r.record(target.name, code, "PASS", "HTTP response received")
+			}
 		}
 		done()
 	}
