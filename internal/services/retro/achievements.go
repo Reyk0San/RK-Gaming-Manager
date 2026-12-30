@@ -145,7 +145,7 @@ func (s Achievements) syncGame(ctx context.Context, c account, key string, summa
 	if needHashes {
 		hashes, err = s.Client.Hashes(ctx, key, game.ID)
 		var status *ra.HTTPError
-		if err != nil && !(errors.As(err, &status) && status.Status == 404) {
+		if err != nil && (!errors.As(err, &status) || status.Status != 404) {
 			return err
 		}
 		if hashes == nil {
