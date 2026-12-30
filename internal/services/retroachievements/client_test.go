@@ -101,3 +101,22 @@ func TestPartial(t *testing.T) {
 		t.Fatal("missing achievement")
 	}
 }
+
+func TestHighestAwards(t *testing.T) {
+	for _, kind := range []string{"mastered", "completed"} {
+		hard, extra := 0, ""
+		if kind == "mastered" {
+			hard = 1
+			extra = `,"DateEarnedHardcore":"2025-01-02 00:01:02"`
+		}
+		c, key := fixture(t, func(r *http.Request) (int, string) {
+			return 200, fmt.Sprintf(`{"ID":1,"ConsoleID":2,"Title":"A","ConsoleName":"S","NumAchievements":1,
+ "NumAwardedToUser":1,"NumAwardedToUserHardcore":%d,"HighestAwardKind":%q,"HighestAwardDate":"2025-01-02T00:01:02Z",
+ "UserTotalPlaytime":0,"Achievements":{"10":{"ID":10,"Title":"Win","Points":50,"DateEarned":"2025-01-02 00:01:02"%s}}}`, hard, kind, extra)
+		})
+		g, err := c.Game(t.Context(), key, "player", Summary{GameID: 1, ConsoleID: 2})
+		if err != nil || g.HighestAwardKind == nil || *g.HighestAwardKind != kind || g.HighestAwardDate == nil || g.UserTotalPlaytime == nil || *g.UserTotalPlaytime != 0 {
+			t.Fatal(kind, err)
+		}
+	}
+}

@@ -164,8 +164,9 @@ func TestRomMImport(t *testing.T) {
 func TestRomMMigration(t *testing.T) {
 	rollback := errors.New("rollback")
 	err := testDB.RunInTx(t.Context(), nil, func(ctx context.Context, tx bun.Tx) error {
-		for _, direction := range []string{"down", "up"} {
-			src, err := migrations.FS.ReadFile("20261029000011_romm." + direction + ".sql")
+		// Unwind dependent views before exercising the RomM round trip.
+		for _, file := range []string{"20261029000012_retroachievements.down.sql", "20261029000011_romm.down.sql", "20261029000011_romm.up.sql", "20261029000012_retroachievements.up.sql"} {
+			src, err := migrations.FS.ReadFile(file)
 			if err != nil {
 				return err
 			}

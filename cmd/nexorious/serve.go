@@ -281,6 +281,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	river.AddWorker(workers, &tasks.XboxAuthorizationWorker{Backend: xboxBackend})
 	river.AddWorker(workers, dispatchSyncWorker)
 	river.AddWorker(workers, &tasks.RomMWorker{Service: retro.Service{DB: db, Cipher: encrypter, Base: cfg.RomMURL, Catalog: igdbClient}})
+	river.AddWorker(workers, &tasks.AchievementsWorker{Service: retro.NewAchievements(db, encrypter)})
 	river.AddWorker(workers, igdbMatchWorker)
 	river.AddWorker(workers, userGameWorker)
 	river.AddWorker(workers, importMatchWorker)

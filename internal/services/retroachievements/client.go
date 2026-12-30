@@ -203,6 +203,7 @@ type Achievement struct {
 }
 
 type Game struct {
+	ParentGameID                                                *int
 	ID, ConsoleID                                               int
 	Title, ConsoleName                                          string
 	NumAchievements, NumAwardedToUser, NumAwardedToUserHardcore *int
@@ -237,6 +238,11 @@ func (c *Client) Game(ctx context.Context, key, ulid string, summary Summary) (G
 		}
 	}
 	if earned != *g.NumAwardedToUser || hard != *g.NumAwardedToUserHardcore {
+		return Game{}, ErrPartial
+	}
+	// A stale detail response must not be cached under a newer summary.
+	if (summary.NumAwarded != nil && *summary.NumAwarded > earned) ||
+		(summary.NumAwardedHardcore != nil && *summary.NumAwardedHardcore > hard) {
 		return Game{}, ErrPartial
 	}
 	return g, nil

@@ -16,8 +16,10 @@ type RomMArgs struct {
 	UserID string `json:"user_id"`
 }
 
-func (RomMArgs) Kind() string { return "romm_sync" }
-func (RomMArgs) InsertOpts() river.InsertOpts {
+func (RomMArgs) Kind() string                 { return "romm_sync" }
+func (RomMArgs) InsertOpts() river.InsertOpts { return retroInsertOpts() }
+
+func retroInsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		MaxAttempts: 3,
 		UniqueOpts: river.UniqueOpts{
