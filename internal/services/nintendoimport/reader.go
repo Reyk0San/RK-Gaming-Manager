@@ -15,7 +15,7 @@ import (
 )
 
 var ErrInvalid = errors.New("invalid Nintendo import")
-var ErrConflict = errors.New("Nintendo selection conflicts with saved activity")
+var ErrConflict = errors.New("selected Nintendo activity conflicts with saved data")
 
 const Schema = "nintendo.activity.v1"
 

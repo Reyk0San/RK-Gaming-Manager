@@ -186,7 +186,7 @@ func (s Service) Import(ctx context.Context, user string, in Request, confirm bo
 		return Result{}, err
 	}
 	for id := range enrich {
-		if s.Enqueue == nil || s.Enqueue(ctx, int32(id)) != nil {
+		if id <= 0 || id > math.MaxInt32 || s.Enqueue == nil || s.Enqueue(ctx, int32(id)) != nil {
 			out.Pending = append(out.Pending, id)
 		}
 	}
