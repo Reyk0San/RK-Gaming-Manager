@@ -120,6 +120,11 @@ func exerciseConvergence(t *testing.T, raFirst bool) {
 	count(1, "retro_observations WHERE value->>'seconds'='3750' AND superseded_at IS NOT NULL")
 	count(1, "retro_ra_progress WHERE earned=2 AND hardcore=2 AND softcore_only=0")
 	const overview = "/api/sync/romm/overview?view="
+	for _, invalid := range []string{"-1", "abc", "9999999999999999999999999"} {
+		if r := getAuth(t, app, overview+"titles&provider=romm&offset="+invalid, session); r.Code != http.StatusBadRequest {
+			t.Fatalf("invalid offset accepted: %d", r.Code)
+		}
+	}
 	for view, want := range map[string]string{"status": "last_success_at", "titles&game=keep": "romm_estimated", "titles&provider=romm": "JP", "copies&provider=retroachievements&id=7": "existing", "achievements&id=7": "hardcore_at"} {
 		r := getAuth(t, app, overview+view, session)
 		if r.Code != 200 || !strings.Contains(r.Body.String(), want) || strings.Contains(r.Body.String(), fixture.key) || strings.Contains(r.Body.String(), "credentials_cipher") {

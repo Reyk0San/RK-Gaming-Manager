@@ -24,8 +24,14 @@ func registerRetroUI(group *echo.Group, s retro.Service) {
 			}
 			return c.JSONBlob(http.StatusOK, []byte(body))
 		}
-		offset, _ := strconv.Atoi(c.QueryParam("offset"))
-		offset = max(0, offset)
+		offset := 0
+		if raw := c.QueryParam("offset"); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 {
+				return echo.NewHTTPError(http.StatusBadRequest, "Invalid offset")
+			}
+			offset = n
+		}
 		switch c.QueryParam("view") {
 		case "status":
 			base := strings.TrimRight(s.Base, "/")
