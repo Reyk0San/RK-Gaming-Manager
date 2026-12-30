@@ -31,7 +31,11 @@ type Client struct {
 // base is supplied by the administrator, never by a sync request.
 func New(base, token string) (*Client, error) {
 	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !strings.HasPrefix(token, "rmm_") || len(token) <= 4 || strings.ContainsAny(token, " \r\n\t") {
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, ErrConfig
+	}
+	if !strings.HasPrefix(token, "rmm_") || len(token) <= 4 || strings.ContainsAny(token, " \r\n\t") {
 		return nil, ErrConfig
 	}
 	return &Client{base: strings.TrimRight(base, "/") + "/api", token: token, http: &http.Client{
@@ -109,14 +113,15 @@ type Collection struct {
 	ROMs  []int `json:"rom_ids"`
 }
 type Session struct {
-	ID       int
-	UserID   int       `json:"user_id"`
-	ROM      *int      `json:"rom_id"`
-	Device   *string   `json:"device_id"`
-	Start    time.Time `json:"start_time"`
-	End      time.Time `json:"end_time"`
-	Duration *int64    `json:"duration_ms"`
-	Updated  time.Time `json:"updated_at"`
+	ID           int
+	UserID       int             `json:"user_id"`
+	ROM          *int            `json:"rom_id"`
+	Device       *string         `json:"device_id"`
+	Start        time.Time       `json:"start_time"`
+	End          time.Time       `json:"end_time"`
+	Duration     json.RawMessage `json:"duration_ms"`
+	Milliseconds int64           `json:"-"`
+	Updated      time.Time       `json:"updated_at"`
 }
 type Snapshot struct {
 	Platforms         []Platform
@@ -143,13 +148,20 @@ func (c *Client) Read(ctx context.Context, account int) (Snapshot, error) {
 	if s.Platforms == nil {
 		return s, ErrPartial
 	}
+	platforms := make(map[int]bool)
 	for _, p := range s.Platforms {
-		if p.ID <= 0 || p.Slug == "" {
+		if p.ID <= 0 || p.Slug == "" || platforms[p.ID] {
 			return s, ErrPartial
 		}
+		platforms[p.ID] = true
 	}
 	if err = c.readROMs(ctx, &s, account); err != nil {
 		return Snapshot{}, err
+	}
+	for _, r := range s.ROMs {
+		if !platforms[r.Platform] {
+			return Snapshot{}, ErrPartial
+		}
 	}
 	if err = c.get(ctx, "/collections", &s.Collections); err != nil {
 		return Snapshot{}, err
@@ -182,7 +194,7 @@ func (c *Client) readROMs(ctx context.Context, s *Snapshot, account int) error {
 			Items         []ROM
 			Total, Offset *int
 		}
-		path := fmt.Sprintf("/roms?group_by_meta_id=false&with_char_index=false&with_rom_id_index=false&with_total=true&limit=%d&offset=%d", pageSize, len(s.ROMs))
+		path := fmt.Sprintf("/roms?group_by_meta_id=false&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false&with_total=true&limit=%d&offset=%d", pageSize, len(s.ROMs))
 		if err := c.get(ctx, path, &page); err != nil {
 			return err
 		}
@@ -224,8 +236,20 @@ func (c *Client) readSessions(ctx context.Context, s *Snapshot, account int) err
 		if page == nil {
 			return ErrPartial
 		}
-		for _, v := range page {
-			if v.ID <= 0 || seen[v.ID] || v.UserID != account || v.Start.IsZero() || !v.End.After(v.Start) || v.Duration == nil || *v.Duration < 0 || v.Updated.IsZero() {
+		for i := range page {
+			v := &page[i]
+			if v.ID <= 0 || seen[v.ID] || v.UserID != account || v.Start.IsZero() || !v.End.After(v.Start) || v.Updated.IsZero() {
+				return ErrPartial
+			}
+			// A measured zero is valid. Missing and null both violate the
+			// required RomM field, so neither may replace a known duration.
+			if v.Duration == nil {
+				return fmt.Errorf("%w: duration_ms omitted", ErrPartial)
+			}
+			if string(v.Duration) == "null" {
+				return fmt.Errorf("%w: duration_ms null", ErrPartial)
+			}
+			if json.Unmarshal(v.Duration, &v.Milliseconds) != nil || v.Milliseconds < 0 {
 				return ErrPartial
 			}
 			seen[v.ID] = true

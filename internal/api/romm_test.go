@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/drzero42/nexorious/internal/db/migrations"
+	"github.com/drzero42/nexorious/internal/ratelimit"
+	"github.com/drzero42/nexorious/internal/services/igdb"
 	"github.com/drzero42/nexorious/internal/services/retro"
 	"github.com/drzero42/nexorious/internal/services/romm"
 	"github.com/drzero42/nexorious/internal/worker/tasks"
@@ -63,7 +65,7 @@ func TestRomMImport(t *testing.T) {
 	app := newTestEchoPool(t, testDB, cfg)
 	user, session := setupUserGamesUser(t, testDB, app, "romm-owner")
 	other, second := setupUserGamesUser(t, testDB, app, "romm-second")
-	if _, err := testDB.ExecContext(ctx, "INSERT INTO games(id,title,igdb_platform_ids) VALUES(85001,'A','[19]'),(85002,'B','[24]')"); err != nil {
+	if _, err := testDB.ExecContext(ctx, "INSERT INTO games(id,title,igdb_platform_ids) VALUES(85001,'A','[19]')"); err != nil {
 		t.Fatal(err)
 	}
 	const path = "/api/sync/romm/"
@@ -78,7 +80,20 @@ func TestRomMImport(t *testing.T) {
 	if a.Code != 202 || b.Code != 202 || a.Body.String() != b.Body.String() {
 		t.Fatal("queue deduplication", a.Code, b.Code)
 	}
-	svc := retro.Service{DB: testDB, Base: srv.URL, Cipher: testEncrypter}
+	var requests atomic.Int32
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/token" {
+			fmt.Fprintf(w, `{"access_token":%q,"expires_in":3600}`, uuid.NewString())
+			return
+		}
+		requests.Add(1)
+		fmt.Fprint(w, `[{"id":85002,"name":"B","platforms":[{"id":24,"name":"Game Boy Advance"}]}]`)
+	}))
+	defer catalog.Close()
+	cfg.IGDBClientID, cfg.IGDBClientSecret = uuid.NewString(), uuid.NewString()
+	client := igdb.NewClientWithTokenURL(cfg, catalog.URL+"/oauth2/token", ratelimit.NewLocal(100, 100))
+	client.SetAPIURLForTest(catalog.URL)
+	svc := retro.Service{DB: testDB, Base: srv.URL, Cipher: testEncrypter, Catalog: client}
 	worker := tasks.RomMWorker{Service: svc}
 	job := &river.Job[tasks.RomMArgs]{JobRow: &rivertype.JobRow{ID: 82001}, Args: tasks.RomMArgs{UserID: user}}
 	if err := worker.Work(ctx, job); err != nil {
@@ -91,7 +106,7 @@ func TestRomMImport(t *testing.T) {
 			t.Fatalf("%s: %d want %d err=%v", query, n, want, err)
 		}
 	}
-	count(1, "retro_connections WHERE credentials_cipher<>? AND user_id=?", token, user)
+	count(1, "retro_connections WHERE credentials_cipher LIKE 'enc:v1:%' AND user_id=?", user)
 	count(1, "user_game_platforms WHERE platform='nintendo-snes' AND storefront='romm' AND hours_played=1.5")
 	count(1, "user_game_platforms WHERE platform='nintendo-game-boy-advance' AND storefront='physical' AND hours_played=0")
 	count(0, "user_games WHERE user_id=?", other)
@@ -109,6 +124,14 @@ func TestRomMImport(t *testing.T) {
 	count(1, "retro_collection_memberships")
 	count(3, "retro_events")
 	count(3, "retro_observations")
+	count(1, "retro_observations WHERE metric='status' AND value='null'::jsonb")
+	count(1, "retro_observations WHERE metric='completion' AND value='52'::jsonb")
+	count(1, "retro_links WHERE match_method='ra_hash+ra_id'")
+	count(1, "retro_links WHERE match_method='ra_id'")
+	count(1, "retro_links WHERE external_id=7 AND match_state='pending'")
+	count(1, "retro_events WHERE duration_ms=0")
+	count(1, "retro_events WHERE device_id='pc' AND duration_ms=1800000")
+	count(1, "retro_titles WHERE variant_data->'regions'='[\"JP\"]'::jsonb")
 	count(2, "user_games")
 	partial.Store(true)
 	if err := svc.Sync(ctx, user); !errors.Is(err, romm.ErrPartial) {
@@ -124,6 +147,16 @@ func TestRomMImport(t *testing.T) {
 	}
 	count(2, "user_games WHERE user_id=?", other)
 	count(6, "retro_events")
+	if requests.Load() != 1 {
+		t.Fatal("IGDB lookup repeated", requests.Load())
+	}
+	if err := svc.Connect(ctx, other, token, 11); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sync(ctx, other); !errors.Is(err, romm.ErrPartial) {
+		t.Fatal("foreign physical collection accepted", err)
+	}
+	count(2, "retro_collection_memberships")
 	count(1, "user_game_platforms WHERE storefront='romm' AND hours_played=9")
 	count(1, "user_game_platforms WHERE storefront='romm' AND hours_played=1.5")
 }

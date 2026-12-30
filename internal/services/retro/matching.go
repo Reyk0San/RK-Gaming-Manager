@@ -79,12 +79,17 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 		}
 	}
 	physical := map[int]bool{}
+	physicalFound := c.PhysicalCollectionID == 0
 	for _, v := range snap.Collections {
 		if v.Owner == c.ExternalAccountID && v.ID == c.PhysicalCollectionID {
+			physicalFound = true
 			for _, id := range v.ROMs {
 				physical[id] = true
 			}
 		}
+	}
+	if !physicalFound {
+		return p, romm.ErrPartial
 	}
 
 	// RA aliases are scoped to a system and this snapshot. Only verified IGDB
@@ -129,6 +134,11 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 		}
 		p.Matches[r.ID] = m
 	}
+	type edition struct {
+		Game     int
+		Platform string
+	}
+	boxed := map[edition]bool{}
 	for _, r := range snap.ROMs {
 		m := p.Matches[r.ID]
 		system := ids[r.Platform]
@@ -149,8 +159,19 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 		}
 		if m.State == "matched" {
 			m.Systems = games[m.Game].PlatformIDs
+			if m.Store == "physical" {
+				boxed[edition{m.Game, m.Platform}] = true
+			}
 		}
 		p.Matches[r.ID] = m
+	}
+	// If another variant is explicitly physical, leave the unmarked copy
+	// for review instead of creating a second copy based on page order.
+	for id, m := range p.Matches {
+		if m.Store != "physical" && boxed[edition{m.Game, m.Platform}] {
+			m.State = "conflict"
+			p.Matches[id] = m
+		}
 	}
 	return p, nil
 }

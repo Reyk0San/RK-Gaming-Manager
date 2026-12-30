@@ -65,7 +65,7 @@ func persist(ctx context.Context, tx bun.Tx, c connection, s romm.Snapshot, p pl
  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(connection_id,external_event_key) DO UPDATE SET
  external_rom_id=EXCLUDED.external_rom_id,device_id=EXCLUDED.device_id,started_at=EXCLUDED.started_at,
  ended_at=EXCLUDED.ended_at,duration_ms=EXCLUDED.duration_ms,source_updated_at=EXCLUDED.source_updated_at
- WHERE retro_events.source_updated_at<EXCLUDED.source_updated_at`, c.ID, fmt.Sprintf("session:%d", v.ID), v.ROM, v.Device, v.Start, v.End, *v.Duration, v.Updated).Exec(ctx); err != nil {
+ WHERE retro_events.source_updated_at<EXCLUDED.source_updated_at`, c.ID, fmt.Sprintf("session:%d", v.ID), v.ROM, v.Device, v.Start, v.End, v.Milliseconds, v.Updated).Exec(ctx); err != nil {
 			return err
 		}
 	}

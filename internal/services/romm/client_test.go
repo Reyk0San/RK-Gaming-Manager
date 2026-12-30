@@ -4,11 +4,51 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
+
+func TestSessionPages(t *testing.T) {
+	const row = `{"id":%d,"user_id":7,"rom_id":2,"start_time":"2026-01-02T10:00:00Z","end_time":"2026-01-02T11:00:00Z","updated_at":"2026-01-02T11:00:00Z"%s}`
+	for _, tc := range []struct{ field, reason string }{
+		{"", "omitted"}, {`,"duration_ms":null`, "null"}, {`,"duration_ms":0`, ""},
+	} {
+		t.Run("duration_"+tc.reason, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Query().Get("offset") {
+				case "0":
+					rows := make([]string, pageSize)
+					for i := range rows {
+						rows[i] = fmt.Sprintf(row, i+1, `,"duration_ms":1000`)
+					}
+					fmt.Fprintf(w, "[%s]", strings.Join(rows, ","))
+				case "250":
+					fmt.Fprintf(w, "["+row+"]", 251, tc.field)
+				default:
+					w.WriteHeader(400)
+				}
+			}))
+			defer srv.Close()
+			c, err := New(srv.URL, "rmm_"+uuid.NewString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s Snapshot
+			err = c.readSessions(t.Context(), &s, 7)
+			if tc.reason != "" {
+				if !errors.Is(err, ErrPartial) || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatal(err)
+				}
+			} else if err != nil || len(s.Sessions) != 251 || s.Sessions[250].Milliseconds != 0 {
+				t.Fatal("session pagination", err)
+			}
+		})
+	}
+}
 
 func TestRead(t *testing.T) {
 	token := "rmm_" + uuid.NewString()
@@ -62,6 +102,11 @@ func TestRead(t *testing.T) {
 }
 
 func TestErrors(t *testing.T) {
+	for _, base := range []string{"", "ftp://invalid", "https://user@invalid", "https://invalid?param=1", "https://invalid/#fragment"} {
+		if _, err := New(base, "rmm_"+uuid.NewString()); !errors.Is(err, ErrConfig) {
+			t.Error("invalid origin accepted")
+		}
+	}
 	for _, code := range []int{200, 206, 302, 401, 403, 429, 503} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
