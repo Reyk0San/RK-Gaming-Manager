@@ -87,6 +87,9 @@ func (s Service) Sync(ctx context.Context, user string) error {
 		return err
 	}
 	return s.DB.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := lockLibrary(ctx, tx, user); err != nil {
+			return err
+		}
 		// A concurrent refresh, token rotation or account change invalidates this snapshot.
 		res, err := tx.NewRaw(`UPDATE retro_connections SET revision=revision+1,last_success_at=now(),sessions_available=?
  WHERE id=? AND user_id=? AND revision=?`, snapshot.SessionsAvailable, c.ID, user, c.Revision).Exec(ctx)

@@ -274,6 +274,19 @@ func TestRestoreBackup(t *testing.T) {
 		`INSERT INTO user_game_platforms (id,user_game_id,platform,hours_played) VALUES ('progress-platform','progress-game','pc-windows',0)`,
 		`INSERT INTO progress_manual_overrides (user_game_platform_id,hours_played) VALUES ('progress-platform',0)`,
 		`INSERT INTO progress_observations (user_game_platform_id,hours_played) VALUES ('progress-platform',42)`,
+		`INSERT INTO retro_connections(id,user_id,provider,base_url,external_account_id,credentials_cipher)
+         VALUES('00000000-0000-4000-8000-000000000005','progress-owner','retroachievements','https://example.invalid',7,'')`,
+		`INSERT INTO retro_platforms(connection_id,external_id,slug) SELECT id,5,'fixture' FROM retro_connections`,
+		`INSERT INTO retro_titles(connection_id,external_id,platform_id,title,variant_data)
+         SELECT id,10,5,'Fixture','{}' FROM retro_connections`,
+		`INSERT INTO retro_links(connection_id,external_id,igdb_id,user_game_platform_id,match_state,match_method,decided_at)
+         SELECT id,10,9900,'progress-platform','matched','manual',now() FROM retro_connections`,
+		`INSERT INTO retro_ra_progress(connection_id,external_id,total,earned,hardcore,playtime_seconds,fingerprint)
+         SELECT id,10,1,1,1,7200,'{}' FROM retro_connections`,
+		`INSERT INTO retro_achievements(connection_id,external_id,achievement_id,title,description,badge,points,earned_at,hardcore_at)
+         SELECT id,10,123,'Win','','',10,'2025-01-01','2025-02-01' FROM retro_connections`,
+		`INSERT INTO retro_observations(connection_id,external_id,metric,value)
+         SELECT id,10,'ra_progress','{"seconds":7200}' FROM retro_connections`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
@@ -325,6 +338,14 @@ func TestRestoreBackup(t *testing.T) {
 	}
 	if manual != 0 || observed != 42 || effective != 0 {
 		t.Fatalf("backup lost progress layers: %v %v %v", manual, observed, effective)
+	}
+	var restored int
+	if err := queryDB.NewRaw(`SELECT count(*) FROM retro_metrics m
+      JOIN retro_ra_events e ON e.connection_id=m.ra_connection AND e.external_id=m.ra_id
+      JOIN retro_observations o ON o.connection_id=e.connection_id AND o.external_id=e.external_id
+      WHERE m.copy_id='progress-platform' AND m.selected_ms=7200000 AND m.earned=1
+      AND e.achievement_id=123 AND o.observation_id>0 AND o.value->>'seconds'='7200'`).Scan(ctx, &restored); err != nil || restored != 2 {
+		t.Fatalf("restored retro events %d, error %v", restored, err)
 	}
 	var count int
 	err = queryDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE id = 'will-be-restored'").Scan(&count)

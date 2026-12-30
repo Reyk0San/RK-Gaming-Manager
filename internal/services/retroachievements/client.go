@@ -203,6 +203,7 @@ type Achievement struct {
 }
 
 type Game struct {
+	PlaytimeState                                               string `json:"-"`
 	ParentGameID                                                *int
 	ID, ConsoleID                                               int
 	Title, ConsoleName                                          string
@@ -212,6 +213,33 @@ type Game struct {
 	HighestAwardKind                                            *string
 	HighestAwardDate                                            *Timestamp
 	Achievements                                                map[string]Achievement
+}
+
+func (g *Game) UnmarshalJSON(data []byte) error {
+	type fields Game
+	var response struct {
+		fields
+		Duration json.RawMessage `json:"UserTotalPlaytime"`
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return ErrPartial
+	}
+	*g = Game(response.fields)
+	switch string(response.Duration) {
+	case "":
+		g.PlaytimeState = "absent"
+	case "null":
+		g.PlaytimeState = "null"
+	default:
+		if json.Unmarshal(response.Duration, &g.UserTotalPlaytime) != nil {
+			return ErrPartial
+		}
+		g.PlaytimeState = "reported"
+		if *g.UserTotalPlaytime == 0 {
+			g.PlaytimeState = "zero"
+		}
+	}
+	return nil
 }
 
 func (c *Client) Game(ctx context.Context, key, ulid string, summary Summary) (Game, error) {

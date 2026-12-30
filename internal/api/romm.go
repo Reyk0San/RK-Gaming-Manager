@@ -17,6 +17,22 @@ import (
 )
 
 func registerRomM(group *echo.Group, service retro.Service, queue *river.Client[pgx.Tx]) {
+	group.POST("/association", func(c *echo.Context) error {
+		var decision retro.Decision
+		dec := json.NewDecoder(http.MaxBytesReader(c.Response(), c.Request().Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&decision) != nil || dec.Decode(new(any)) != io.EOF {
+			return echo.NewHTTPError(400, "Invalid association")
+		}
+		err := retro.Decide(c.Request().Context(), service.DB, auth.UserIDFromContext(c), decision)
+		if errors.Is(err, retro.ErrAssociation) {
+			return echo.NewHTTPError(409, "Incompatible association")
+		}
+		if err != nil {
+			return echo.NewHTTPError(503, "Association unavailable")
+		}
+		return c.NoContent(http.StatusNoContent)
+	})
 	group.POST("/connect", func(c *echo.Context) error {
 		user := auth.UserIDFromContext(c)
 		var in struct {

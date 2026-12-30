@@ -110,13 +110,21 @@ func (s Achievements) Sync(ctx context.Context, user string) error {
 	if incomplete {
 		return ra.ErrPartial
 	}
-	result, err := s.DB.NewRaw(`UPDATE retro_connections SET display_name=?,hardcore_points=COALESCE(?,hardcore_points),
+	return s.DB.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := lockLibrary(ctx, tx, user); err != nil {
+			return err
+		}
+		result, err := tx.NewRaw(`UPDATE retro_connections SET display_name=?,hardcore_points=COALESCE(?,hardcore_points),
  softcore_points=COALESCE(?,softcore_points),last_success_at=now()
  WHERE id=? AND user_id=? AND revision=?`, profile.User, profile.TotalPoints, profile.TotalSoftcorePoints, c.ID, user, c.Revision).Exec(ctx)
-	if err != nil {
-		return err
-	}
-	return requireOneConnection(result.RowsAffected())
+		if err != nil {
+			return err
+		}
+		if err = requireOneConnection(result.RowsAffected()); err != nil {
+			return err
+		}
+		return reconcile(ctx, tx, user)
+	})
 }
 
 func (s Achievements) syncGame(ctx context.Context, c account, key string, summary ra.Summary) error {
@@ -127,13 +135,9 @@ func (s Achievements) syncGame(ctx context.Context, c account, key string, summa
 	var fresh, needHashes bool
 	err = s.DB.NewRaw(`SELECT
  COALESCE(p.fetched_at>now()-interval '7 days' AND p.fingerprint=?::jsonb,false),
- (p.hashes IS NULL OR p.fetched_at<=now()-interval '7 days') AND EXISTS (
- SELECT 1 FROM retro_connections m JOIN retro_titles r ON r.connection_id=m.id
- JOIN retro_platforms rp ON rp.connection_id=m.id AND rp.external_id=r.platform_id
- WHERE m.user_id=c.user_id AND m.provider='romm' AND r.available AND r.ra_hash IS NOT NULL
- AND (rp.ra_id IS NULL OR rp.ra_id=?))
+ (p.hashes IS NULL OR p.fetched_at<=now()-interval '7 days') AND coalesce(p.total,1)>0
  FROM retro_connections c LEFT JOIN retro_ra_progress p ON p.connection_id=c.id AND p.external_id=?
- WHERE c.id=? AND c.revision=?`, string(fingerprint), summary.ConsoleID, summary.GameID, c.ID, c.Revision).Scan(ctx, &fresh, &needHashes)
+ WHERE c.id=? AND c.revision=?`, string(fingerprint), summary.GameID, c.ID, c.Revision).Scan(ctx, &fresh, &needHashes)
 	if err != nil || fresh && !needHashes {
 		return err
 	}
@@ -142,7 +146,8 @@ func (s Achievements) syncGame(ctx context.Context, c account, key string, summa
 		return err
 	}
 	var hashes []string
-	if needHashes {
+	// Cache supported files even when RA is imported before the ROM library.
+	if needHashes && *game.NumAchievements > 0 {
 		hashes, err = s.Client.Hashes(ctx, key, game.ID)
 		var status *ra.HTTPError
 		if err != nil && (!errors.As(err, &status) || status.Status != 404) {
@@ -226,5 +231,14 @@ func saveGame(ctx context.Context, tx bun.Tx, id string, g ra.Game, summary ra.S
 	if earned != *g.NumAwardedToUser || hardcore != *g.NumAwardedToUserHardcore {
 		return ra.ErrPartial
 	}
-	return nil
+	raw, err := json.Marshal(map[string]any{
+		"seconds": g.UserTotalPlaytime, "duration_state": g.PlaytimeState, "kind": "cumulative",
+		"earned": earned, "hardcore": hardcore, "total": g.NumAchievements,
+		"completion": g.UserCompletion, "completion_hardcore": g.UserCompletionHardcore,
+		"award": g.HighestAwardKind, "award_at": g.HighestAwardDate, "last_played": summary.LastPlayed,
+	})
+	if err != nil {
+		return err
+	}
+	return observe(ctx, tx, id, g.ID, "ra_progress", raw)
 }

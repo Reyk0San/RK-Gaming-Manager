@@ -18,7 +18,9 @@ func persist(ctx context.Context, tx bun.Tx, c connection, s romm.Snapshot, p pl
 	for _, v := range s.Platforms {
 		if _, err := tx.NewRaw(`INSERT INTO retro_platforms(connection_id,external_id,slug,igdb_id,ra_id,platform)
  VALUES(?,?,?,NULLIF(?,0),NULLIF(?,0),NULLIF(?,''))
- ON CONFLICT(connection_id,external_id) DO UPDATE SET slug=EXCLUDED.slug,igdb_id=EXCLUDED.igdb_id,ra_id=EXCLUDED.ra_id,platform=EXCLUDED.platform`,
+ ON CONFLICT(connection_id,external_id) DO UPDATE SET slug=EXCLUDED.slug,igdb_id=EXCLUDED.igdb_id,
+ ra_id=CASE WHEN retro_platforms.platform=EXCLUDED.platform THEN coalesce(EXCLUDED.ra_id,retro_platforms.ra_id) ELSE EXCLUDED.ra_id END,
+ platform=EXCLUDED.platform`,
 			c.ID, v.ID, v.Slug, v.IGDB, v.RA, p.Platforms[v.ID]).Exec(ctx); err != nil {
 			return err
 		}
@@ -58,7 +60,7 @@ func persist(ctx context.Context, tx bun.Tx, c connection, s romm.Snapshot, p pl
 		}
 	}
 	if !s.SessionsAvailable {
-		return nil
+		return reconcile(ctx, tx, c.UserID)
 	}
 	for _, v := range s.Sessions {
 		if _, err := tx.NewRaw(`INSERT INTO retro_events(connection_id,external_event_key,external_rom_id,device_id,started_at,ended_at,duration_ms,source_updated_at)
@@ -69,7 +71,7 @@ func persist(ctx context.Context, tx bun.Tx, c connection, s romm.Snapshot, p pl
 			return err
 		}
 	}
-	return usergame.ProjectRomM(ctx, tx, c.UserID, c.ID)
+	return reconcile(ctx, tx, c.UserID)
 }
 
 func saveTitle(ctx context.Context, tx bun.Tx, c connection, r romm.ROM, m match) error {
@@ -113,23 +115,32 @@ func saveTitle(ctx context.Context, tx bun.Tx, c connection, r romm.ROM, m match
 				}
 			}
 		}
-		if _, err = tx.NewRaw(`UPDATE retro_observations SET superseded_at=now()
- WHERE connection_id=? AND external_id=? AND metric=? AND superseded_at IS NULL AND value<>?::jsonb`, c.ID, r.ID, metric, string(value)).Exec(ctx); err != nil {
-			return err
-		}
-		if _, err = tx.NewRaw(`INSERT INTO retro_observations(connection_id,external_id,metric,value)
- VALUES(?,?,?,?::jsonb) ON CONFLICT DO NOTHING`, c.ID, r.ID, metric, string(value)).Exec(ctx); err != nil {
+		if err = observe(ctx, tx, c.ID, r.ID, metric, value); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func observe(ctx context.Context, tx bun.Tx, connection string, title int, metric string, value []byte) error {
+	if _, err := tx.NewRaw(`UPDATE retro_observations SET superseded_at=now()
+ WHERE connection_id=? AND external_id=? AND metric=? AND superseded_at IS NULL AND value<>?::jsonb`, connection, title, metric, string(value)).Exec(ctx); err != nil {
+		return err
+	}
+	_, err := tx.NewRaw(`INSERT INTO retro_observations(connection_id,external_id,metric,value)
+ VALUES(?,?,?,?::jsonb) ON CONFLICT DO NOTHING`, connection, title, metric, string(value)).Exec(ctx)
+	return err
+}
+
 func link(ctx context.Context, tx bun.Tx, c connection, r romm.ROM, m match) error {
 	var oldGame int
 	var oldCopy string
-	err := tx.NewRaw(`SELECT COALESCE(igdb_id,0),COALESCE(user_game_platform_id,'') FROM retro_links
- WHERE connection_id=? AND external_id=?`, c.ID, r.ID).Scan(ctx, &oldGame, &oldCopy)
+	var decided bool
+	err := tx.NewRaw(`SELECT COALESCE(igdb_id,0),COALESCE(user_game_platform_id,''),decided_at IS NOT NULL FROM retro_links
+ WHERE connection_id=? AND external_id=?`, c.ID, r.ID).Scan(ctx, &oldGame, &oldCopy, &decided)
+	if err == nil && decided {
+		return nil
+	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -138,19 +149,27 @@ func link(ctx context.Context, tx bun.Tx, c connection, r romm.ROM, m match) err
 	}
 	var copyID string
 	if m.State == "matched" {
-		var copies []struct{ ID, Store string }
-		if err = tx.NewRaw(`SELECT p.id,COALESCE(p.storefront,'') AS store FROM user_game_platforms p JOIN user_games g ON g.id=p.user_game_id
+		var copies []struct {
+			ID, Store  string
+			Compatible bool
+		}
+		if err = tx.NewRaw(`SELECT p.id,COALESCE(p.storefront,'') AS store,
+ EXISTS(SELECT 1 FROM retro_copies rc WHERE rc.id=p.id) AS compatible
+ FROM user_game_platforms p JOIN user_games g ON g.id=p.user_game_id
  WHERE g.user_id=? AND g.game_id=? AND p.platform=? ORDER BY p.id FOR UPDATE OF g,p`, c.UserID, m.Game, m.Platform).Scan(ctx, &copies); err != nil {
 			return err
 		}
 		for _, v := range copies {
 			if v.Store == m.Store {
-				if copyID != "" {
+				if copyID != "" || !v.Compatible {
 					m.State = "conflict"
 					break
 				}
 				copyID = v.ID
 			}
+		}
+		if copyID == "" && len(copies) == 1 && copies[0].Compatible && m.Store == "romm" && copies[0].Store != "physical" {
+			copyID = copies[0].ID
 		}
 		if oldCopy != "" && copyID != oldCopy {
 			m.State = "conflict"
