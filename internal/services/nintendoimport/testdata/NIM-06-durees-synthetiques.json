@@ -1,0 +1,42 @@
+{
+  "schema_version": "nintendo.activity.v1",
+  "profile_key": "nintendo-qualif",
+  "activities": [
+    {
+      "activity_key": "nim06-absente",
+      "title": "NIM-06 – Durée absente",
+      "software_type": "demo",
+      "reported_platform": "Nintendo Switch",
+      "cumulative": {
+        "source_updated_on": "2021-10-17",
+        "played_days": 1
+      }
+    },
+    {
+      "activity_key": "nim06-null",
+      "title": "NIM-06 – Durée null",
+      "software_type": "demo",
+      "reported_platform": "Nintendo Switch",
+      "cumulative": {
+        "source_updated_on": "2021-10-17",
+        "played_days": 1,
+        "duration": null
+      }
+    },
+    {
+      "activity_key": "nim06-zero",
+      "title": "NIM-06 – Zéro explicite",
+      "software_type": "demo",
+      "reported_platform": "Nintendo Switch",
+      "cumulative": {
+        "source_updated_on": "2021-10-17",
+        "played_days": 1,
+        "duration": {
+          "minutes": 0,
+          "precision": "exact",
+          "raw": "0 min"
+        }
+      }
+    }
+  ]
+}

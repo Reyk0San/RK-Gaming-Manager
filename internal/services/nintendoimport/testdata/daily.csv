@@ -1,0 +1,24 @@
+schema_version;profile_key;activity_key;activity_date;duration_minutes;duration_presence;duration_precision;duration_raw;played_on
+nintendo.activity.v1;nintendo-qualif;metroid;2021-10-08;225;value;displayed;3 h 45 min;
+nintendo.activity.v1;nintendo-qualif;metroid;2021-10-15;75;value;displayed;1 h 15 min;
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2023-08-22;285;value;displayed;4 h 45 min;
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2023-10-01;255;value;displayed;4 h 15 min;
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2025-02-09;;missing;unquantified;Quelque temps;
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2026-11-16;90;value;displayed;1 h 30 min;Nintendo Switch 2
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2026-11-17;15;value;displayed;15 min;Nintendo Switch 2
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2026-11-18;105;value;displayed;1 h 45 min;Nintendo Switch 2
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2026-11-19;;missing;unquantified;Quelque temps;Nintendo Switch 2
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2026-11-20;30;value;displayed;30 min;Nintendo Switch 2
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2026-11-21;;missing;unquantified;Quelque temps;Nintendo Switch 2
+nintendo.activity.v1;nintendo-qualif;totk-ns2;2026-11-22;15;value;displayed;15 min;Nintendo Switch 2
+nintendo.activity.v1;nintendo-qualif;mina-demo;2025-08-20;;missing;unquantified;Quelque temps;
+nintendo.activity.v1;nintendo-qualif;mina-demo;2026-05-27;15;value;displayed;15 min;
+nintendo.activity.v1;nintendo-qualif;mina-demo;2026-06-03;;missing;unquantified;Quelque temps;
+nintendo.activity.v1;nintendo-qualif;ff-demo;2026-09-28;75;value;displayed;1 h 15 min;
+nintendo.activity.v1;nintendo-qualif;ff-demo;2026-09-29;60;value;displayed;1 h 0 min;
+nintendo.activity.v1;nintendo-qualif;ff-demo;2026-09-30;60;value;displayed;1 h 0 min;
+nintendo.activity.v1;nintendo-qualif;ff-demo;2026-10-01;15;value;displayed;15 min;
+nintendo.activity.v1;nintendo-qualif;ff-demo;2026-10-03;105;value;displayed;1 h 45 min;
+nintendo.activity.v1;nintendo-qualif;ff-demo;2026-10-04;15;value;displayed;15 min;
+nintendo.activity.v1;nintendo-qualif;castlevania-demo;2026-10-07;;missing;unquantified;Quelque temps;
+nintendo.activity.v1;nintendo-qualif;castlevania-demo;2026-10-11;60;value;displayed;1 h 0 min;

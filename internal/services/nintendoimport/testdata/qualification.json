@@ -1,0 +1,319 @@
+{
+  "schema_version": "nintendo.activity.v1",
+  "profile_key": "nintendo-qualif",
+  "activities": [
+    {
+      "activity_key": "zelda-albw",
+      "title": "The Legend of Zelda: A Link Between Worlds",
+      "software_type": "game",
+      "reported_platform": "Nintendo 3DS",
+      "cumulative": {
+        "played_days": 15,
+        "first_played_on": "2013-12-25",
+        "source_updated_on": "2020-02-08",
+        "duration": {
+          "precision": "lower_bound",
+          "minutes": 900,
+          "raw": "15 h ou plus"
+        }
+      }
+    },
+    {
+      "activity_key": "hyrule-warriors",
+      "title": "Hyrule Warriors",
+      "software_type": "game",
+      "reported_platform": "Wii U",
+      "cumulative": {
+        "played_days": 10,
+        "first_played_on": "2014-09-21",
+        "source_updated_on": "2020-02-08",
+        "duration": {
+          "precision": "lower_bound",
+          "minutes": 900,
+          "raw": "15 h ou plus"
+        }
+      }
+    },
+    {
+      "activity_key": "metroid",
+      "title": "Metroid Dread",
+      "software_type": "game",
+      "reported_platform": "Nintendo Switch",
+      "cumulative": {
+        "played_days": 2,
+        "first_played_on": "2021-10-08",
+        "source_updated_on": "2021-10-16",
+        "last_played_on": "2021-10-15",
+        "source_updated_time": "02:00:00",
+        "duration": {
+          "precision": "lower_bound",
+          "minutes": 300,
+          "raw": "5 h ou plus"
+        }
+      },
+      "daily": [
+        {
+          "activity_date": "2021-10-08",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 225,
+            "raw": "3 h 45 min"
+          }
+        },
+        {
+          "activity_date": "2021-10-15",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 75,
+            "raw": "1 h 15 min"
+          }
+        }
+      ]
+    },
+    {
+      "activity_key": "totk-ns2",
+      "title": "The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition",
+      "software_type": "game",
+      "reported_platform": "Nintendo Switch 2",
+      "continuity_group_key": "zelda-totk",
+      "cumulative": {
+        "played_days": 60,
+        "first_played_on": "2023-05-12",
+        "source_updated_on": "2026-11-23",
+        "last_played_on": "2026-11-22",
+        "duration": {
+          "precision": "lower_bound",
+          "minutes": 12600,
+          "raw": "210 h ou plus"
+        }
+      },
+      "daily": [
+        {
+          "activity_date": "2023-08-22",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 285,
+            "raw": "4 h 45 min"
+          }
+        },
+        {
+          "activity_date": "2023-10-01",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 255,
+            "raw": "4 h 15 min"
+          }
+        },
+        {
+          "activity_date": "2025-02-09",
+          "duration": {
+            "precision": "unquantified",
+            "raw": "Quelque temps"
+          }
+        },
+        {
+          "activity_date": "2026-11-16",
+          "played_on": "Nintendo Switch 2",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 90,
+            "raw": "1 h 30 min"
+          }
+        },
+        {
+          "activity_date": "2026-11-17",
+          "played_on": "Nintendo Switch 2",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 15,
+            "raw": "15 min"
+          }
+        },
+        {
+          "activity_date": "2026-11-18",
+          "played_on": "Nintendo Switch 2",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 105,
+            "raw": "1 h 45 min"
+          }
+        },
+        {
+          "activity_date": "2026-11-19",
+          "played_on": "Nintendo Switch 2",
+          "duration": {
+            "precision": "unquantified",
+            "raw": "Quelque temps"
+          }
+        },
+        {
+          "activity_date": "2026-11-20",
+          "played_on": "Nintendo Switch 2",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 30,
+            "raw": "30 min"
+          }
+        },
+        {
+          "activity_date": "2026-11-21",
+          "played_on": "Nintendo Switch 2",
+          "duration": {
+            "precision": "unquantified",
+            "raw": "Quelque temps"
+          }
+        },
+        {
+          "activity_date": "2026-11-22",
+          "played_on": "Nintendo Switch 2",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 15,
+            "raw": "15 min"
+          }
+        }
+      ]
+    },
+    {
+      "activity_key": "mina-demo",
+      "title": "Démo de Mina the Hollower",
+      "software_type": "demo",
+      "reported_platform": "Nintendo Switch 2",
+      "cumulative": {
+        "played_days": 3,
+        "first_played_on": "2025-08-20",
+        "source_updated_on": "2026-06-04",
+        "last_played_on": "2026-06-03",
+        "duration": {
+          "precision": "unquantified",
+          "raw": "Quelque temps"
+        }
+      },
+      "daily": [
+        {
+          "activity_date": "2025-08-20",
+          "duration": {
+            "precision": "unquantified",
+            "raw": "Quelque temps"
+          }
+        },
+        {
+          "activity_date": "2026-05-27",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 15,
+            "raw": "15 min"
+          }
+        },
+        {
+          "activity_date": "2026-06-03",
+          "duration": {
+            "precision": "unquantified",
+            "raw": "Quelque temps"
+          }
+        }
+      ]
+    },
+    {
+      "activity_key": "ff-demo",
+      "title": "FINAL FANTASY RESONANCE DEMO",
+      "software_type": "demo",
+      "reported_platform": "Nintendo Switch 2",
+      "cumulative": {
+        "played_days": 6,
+        "first_played_on": "2026-09-28",
+        "source_updated_on": "2026-10-05",
+        "last_played_on": "2026-10-04",
+        "duration": {
+          "precision": "lower_bound",
+          "minutes": 360,
+          "raw": "6 h ou plus"
+        }
+      },
+      "daily": [
+        {
+          "activity_date": "2026-09-28",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 75,
+            "raw": "1 h 15 min"
+          }
+        },
+        {
+          "activity_date": "2026-09-29",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 60,
+            "raw": "1 h 0 min"
+          }
+        },
+        {
+          "activity_date": "2026-09-30",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 60,
+            "raw": "1 h 0 min"
+          }
+        },
+        {
+          "activity_date": "2026-10-01",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 15,
+            "raw": "15 min"
+          }
+        },
+        {
+          "activity_date": "2026-10-03",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 105,
+            "raw": "1 h 45 min"
+          }
+        },
+        {
+          "activity_date": "2026-10-04",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 15,
+            "raw": "15 min"
+          }
+        }
+      ]
+    },
+    {
+      "activity_key": "castlevania-demo",
+      "title": "Castlevania: Belmont's Curse Demo",
+      "software_type": "demo",
+      "reported_platform": "Nintendo Switch",
+      "cumulative": {
+        "played_days": 2,
+        "first_played_on": "2026-10-07",
+        "source_updated_on": "2026-10-12",
+        "last_played_on": "2026-10-11",
+        "duration": {
+          "precision": "lower_bound",
+          "minutes": 60,
+          "raw": "1 h ou plus"
+        }
+      },
+      "daily": [
+        {
+          "activity_date": "2026-10-07",
+          "duration": {
+            "precision": "unquantified",
+            "raw": "Quelque temps"
+          }
+        },
+        {
+          "activity_date": "2026-10-11",
+          "duration": {
+            "precision": "displayed",
+            "minutes": 60,
+            "raw": "1 h 0 min"
+          }
+        }
+      ]
+    }
+  ]
+}

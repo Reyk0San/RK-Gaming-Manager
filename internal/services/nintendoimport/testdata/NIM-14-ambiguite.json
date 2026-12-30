@@ -1,0 +1,21 @@
+{
+  "schema_version": "nintendo.activity.v1",
+  "profile_key": "nintendo-qualif-nim14",
+  "activities": [
+    {
+      "activity_key": "nim14-doom-ambigu",
+      "title": "DOOM",
+      "software_type": "game",
+      "reported_platform": "Nintendo Switch",
+      "cumulative": {
+        "duration": {
+          "precision": "exact",
+          "raw": "15 min",
+          "minutes": 15
+        },
+        "first_played_on": "2026-12-17",
+        "played_days": 1
+      }
+    }
+  ]
+}

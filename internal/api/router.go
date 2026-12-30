@@ -512,6 +512,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 			}
 		}
 		registerXbox(syncGroup.Group("/xbox"), xbox, enqueueXboxMetadata)
+		registerNintendo(syncGroup.Group("/nintendo"), db, igdbClient, enqueueXboxMetadata)
 	}
 
 	// Static cover art files from disk

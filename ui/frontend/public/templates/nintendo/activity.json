@@ -1,0 +1,22 @@
+{
+  "schema_version": "nintendo.activity.v1",
+  "profile_key": "my-profile",
+  "activities": [
+    {
+      "activity_key": "example",
+      "title": "Example game",
+      "software_type": "game",
+      "reported_platform": "Nintendo Switch",
+      "cumulative": {
+        "source_updated_on": "2026-01-01",
+        "duration": { "precision": "exact", "minutes": 60 }
+      },
+      "daily": [
+        {
+          "activity_date": "2026-01-01",
+          "duration": { "precision": "displayed", "minutes": 60 }
+        }
+      ]
+    }
+  ]
+}

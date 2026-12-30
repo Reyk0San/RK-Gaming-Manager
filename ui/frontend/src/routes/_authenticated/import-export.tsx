@@ -1,3 +1,4 @@
+import { NintendoCard } from '@/components/sync/nintendo/card';
 import { useCallback, useRef, useState } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -495,6 +496,7 @@ export function ImportExportPage() {
         <section className="mb-8">
           <h2 className="mb-4 text-lg font-semibold">Import Games</h2>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <NintendoCard />
             {/* Nexorious JSON — separate, non-registry path */}
             <ImportCard
               title="Nexorious JSON"

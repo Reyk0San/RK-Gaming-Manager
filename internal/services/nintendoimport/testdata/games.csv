@@ -1,0 +1,8 @@
+schema_version,profile_key,activity_key,title,software_type,reported_platform,external_title_id,first_played_on,played_days,duration_minutes,duration_presence,duration_precision,duration_raw,original_platform,game_platform,played_on,continuity_group_key,last_played_on,source_updated_on,source_updated_time,source_timezone
+nintendo.activity.v1,nintendo-qualif,zelda-albw,The Legend of Zelda: A Link Between Worlds,game,Nintendo 3DS,,2013-12-25,15,900,value,lower_bound,15 h ou plus,,,,,,2020-02-08,,
+nintendo.activity.v1,nintendo-qualif,hyrule-warriors,Hyrule Warriors,game,Wii U,,2014-09-21,10,900,value,lower_bound,15 h ou plus,,,,,,2020-02-08,,
+nintendo.activity.v1,nintendo-qualif,metroid,Metroid Dread,game,Nintendo Switch,,2021-10-08,2,300,value,lower_bound,5 h ou plus,,,,,2021-10-15,2021-10-16,02:00:00,
+nintendo.activity.v1,nintendo-qualif,totk-ns2,The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition,game,Nintendo Switch 2,,2023-05-12,60,12600,value,lower_bound,210 h ou plus,,,,zelda-totk,2026-11-22,2026-11-23,,
+nintendo.activity.v1,nintendo-qualif,mina-demo,Démo de Mina the Hollower,demo,Nintendo Switch 2,,2025-08-20,3,,missing,unquantified,Quelque temps,,,,,2026-06-03,2026-06-04,,
+nintendo.activity.v1,nintendo-qualif,ff-demo,FINAL FANTASY RESONANCE DEMO,demo,Nintendo Switch 2,,2026-09-28,6,360,value,lower_bound,6 h ou plus,,,,,2026-10-04,2026-10-05,,
+nintendo.activity.v1,nintendo-qualif,castlevania-demo,Castlevania: Belmont's Curse Demo,demo,Nintendo Switch,,2026-10-07,2,60,value,lower_bound,1 h ou plus,,,,,2026-10-11,2026-10-12,,

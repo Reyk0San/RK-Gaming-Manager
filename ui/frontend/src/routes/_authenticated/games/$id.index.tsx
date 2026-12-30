@@ -1,3 +1,5 @@
+import { NintendoGameActivity } from '@/components/sync/nintendo/observations';
+import { consoles } from '@/api/nintendo';
 import { sanitizePersonalNotes } from '@/lib/sanitize-personal-notes';
 import * as React from 'react';
 import { toast } from 'sonner';
@@ -673,6 +675,9 @@ export function GameDetailPage() {
                         formatDateTime={formatDateTime}
                         disabled={updatePlatform.isPending}
                       />
+                      {platform.platform && Object.hasOwn(consoles, platform.platform) && (
+                        <NintendoGameActivity gameId={gameId} platformId={platform.id} />
+                      )}
                     </div>
                   ))}
                 </dd>
