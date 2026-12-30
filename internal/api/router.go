@@ -32,6 +32,7 @@ import (
 	"github.com/drzero42/nexorious/internal/services/igdb"
 	"github.com/drzero42/nexorious/internal/services/importsource"
 	playstationstoresvc "github.com/drzero42/nexorious/internal/services/playstationstore"
+	"github.com/drzero42/nexorious/internal/services/retro"
 	steamsvc "github.com/drzero42/nexorious/internal/services/steam"
 	"github.com/drzero42/nexorious/internal/services/updatecheck"
 	"github.com/drzero42/nexorious/internal/services/xboxnetwork"
@@ -513,6 +514,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		}
 		registerXbox(syncGroup.Group("/xbox"), xbox, enqueueXboxMetadata)
 		registerNintendo(syncGroup.Group("/nintendo"), db, igdbClient, enqueueXboxMetadata)
+		registerRomM(syncGroup.Group("/romm"), retro.Service{DB: db, Cipher: encrypter, Base: cfg.RomMURL, Catalog: igdbClient}, riverClient)
 	}
 
 	// Static cover art files from disk
