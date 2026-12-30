@@ -28,12 +28,23 @@ func NewAchievements(db *bun.DB, cipher *crypto.Encrypter) Achievements {
 }
 
 func (s Achievements) Connect(ctx context.Context, user, account, key string) error {
+	return s.connect(ctx, user, account, key, true)
+}
+
+func (s Achievements) Test(ctx context.Context, user, account, key string) error {
+	return s.connect(ctx, user, account, key, false)
+}
+
+func (s Achievements) connect(ctx context.Context, user, account, key string, save bool) error {
 	if user == "" || s.Cipher == nil {
 		return ra.ErrAccount
 	}
 	profile, err := s.Client.Profile(ctx, key, account)
 	if err != nil {
 		return err
+	}
+	if !save {
+		return nil
 	}
 	cipher, err := s.Cipher.Encrypt([]byte(key))
 	if err != nil {

@@ -1,0 +1,125 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@/test/test-utils';
+import { api, ApiErrorException } from '@/api/client';
+import { RetroSettings } from './retro-settings';
+import { RetroDetails, RetroReview } from './retro-titles';
+import { RetroBadges } from '../games/retro-badges';
+import type { UserGame } from '@/types';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const provider = 'retroachievements';
+const title = {
+  provider,
+  title: 'Test RPG',
+  external_id: 7,
+  variant_data: {},
+  available: true,
+  copy_id: 'copy',
+  platform: 'SNES',
+  total: 3,
+  earned: 2,
+  hardcore: 1,
+  softcore_only: 1,
+  award: 'mastered',
+};
+const details = <RetroDetails user="one" game="game" format={(s) => s} />;
+
+it.each(['romm', provider])('tests and saves %s with a masked, transient secret', async (p) => {
+  vi.spyOn(api, 'get').mockResolvedValue([{ provider: p, server: 'https://example.invalid' }]);
+  const post = vi.spyOn(api, 'post').mockResolvedValue(undefined);
+  render(<RetroSettings user="one" />);
+  const field = await screen.findByLabelText(p === 'romm' ? 'Personal access token' : 'API key');
+  expect(field).toHaveAttribute('type', 'password');
+  if (p !== 'romm')
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'Fixture' } });
+  else expect(screen.getByLabelText('Server URL')).toHaveAttribute('readonly');
+  fireEvent.change(field, { target: { value: crypto.randomUUID() } });
+  fireEvent.click(screen.getByText('Test connection'));
+  await screen.findByText(/Connection verified/);
+  expect(post.mock.calls[0]?.[0]).toBe('/sync/' + p + '/connect?test=true');
+  fireEvent.click(screen.getByText('Save connection'));
+  await screen.findByText('Connection saved.');
+  expect(field).toHaveValue('');
+  expect(post.mock.calls[1]?.[0]).toBe('/sync/' + p + '/connect');
+});
+it('queues a manual sync and displays previous results and points', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue([
+    { provider, connected: true, status: 'completed', hardcore_points: 150 },
+  ]);
+  vi.spyOn(api, 'post').mockResolvedValue({ job_id: 'ra-4' });
+  render(<RetroSettings user="one" />);
+  await screen.findByText(/Sync completed/);
+  screen.getByText(/150 points/);
+  fireEvent.click(screen.getByText('Sync now'));
+  await screen.findByText(/Sync queued/);
+  expect(screen.getByText('Sync now')).toBeDisabled();
+});
+it('uses safe feedback for a rate limit', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue([{ provider, connected: true }]);
+  vi.spyOn(api, 'post').mockRejectedValue(new ApiErrorException('private upstream details', 429));
+  render(<RetroSettings user="one" />);
+  fireEvent.click(await screen.findByText('Sync now'));
+  await screen.findByText(/Request limit/);
+  expect(screen.queryByText(/private upstream/)).toBeNull();
+});
+it('displays both unlock dates once, source progress and missing time', async () => {
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce([title])
+    .mockResolvedValue([
+      {
+        achievement_id: 10,
+        title: 'Boss',
+        points: 10,
+        earned_at: '2026-01-01',
+        hardcore_at: '2026-02-01',
+      },
+    ]);
+  render(details);
+  await screen.findByText('Playtime unavailable');
+  screen.getByText('Hardcore 1 · Softcore only 1');
+  screen.getByText(/award · mastered/);
+  screen.getByText('66.7%');
+  fireEvent.click(screen.getByText('Show achievements'));
+  await screen.findByText(/10 points · Softcore · 2026-01-01 · Hardcore · 2026-02-01/);
+  expect(screen.getAllByText('Boss')).toHaveLength(1);
+});
+it('groups variants and shows a measured zero only once', async () => {
+  const rom = { ...title, provider: 'romm', selected_ms: 0, time_source: 'romm_measured' };
+  vi.spyOn(api, 'get').mockResolvedValue(
+    ['EU', 'JP'].map((region, id) => ({
+      ...rom,
+      external_id: id,
+      variant_data: { regions: [region] },
+    })),
+  );
+  render(details);
+  await screen.findByText('EU');
+  screen.getByText('JP');
+  screen.getByText('0 s · RomM measured');
+});
+it('corrects a conflict with an existing library copy', async () => {
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce([{ ...title, copy_id: null, match_state: 'conflict' }])
+    .mockResolvedValue([{ id: 'copy', game_id: 7, title: 'Edition' }]);
+  const post = vi.spyOn(api, 'post').mockResolvedValue(undefined);
+  render(<RetroReview user="one" provider={provider} />);
+  await screen.findByText(/Conflicting identifiers/);
+  fireEvent.click(screen.getByText('Review association'));
+  fireEvent.click(await screen.findByText(/Link to Edition/));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/sync/romm/association', {
+      provider,
+      external_id: 7,
+      user_game_platform_id: 'copy',
+    }),
+  );
+});
+it('labels activity separately on collection cards', () => {
+  render(<RetroBadges game={{ retro_sources: ['romm', provider] } as UserGame} />);
+  screen.getByText('RomM');
+  screen.getByText('RA activity');
+});

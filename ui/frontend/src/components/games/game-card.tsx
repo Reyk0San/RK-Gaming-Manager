@@ -1,4 +1,5 @@
 import { Card, CardContent } from '@/components/ui/card';
+import { RetroBadges } from './retro-badges';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { PlatformIconList } from '@/components/ui/platform-icon';
@@ -128,6 +129,7 @@ export function GameCard({
         <h3 className="font-medium truncate" title={game.game?.title ?? 'Unknown Game'}>
           {game.game?.title ?? 'Unknown Game'}
         </h3>
+        <RetroBadges game={game} />
         {game.platforms && game.platforms.length > 0 && (
           <div className="mt-1">
             <PlatformIconList platforms={game.platforms} size="sm" showTooltips />

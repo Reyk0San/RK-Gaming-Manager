@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -87,6 +88,9 @@ func exerciseConvergence(t *testing.T, raFirst bool) {
 			t.Fatal(err)
 		}
 	}
+	must(achievements.Test(ctx, user, "Alice", fixture.key))
+	must(roms.Test(ctx, user, "rmm_"+uuid.NewString(), 12))
+	count(0, "retro_connections")
 	must(achievements.Connect(ctx, user, "Alice", fixture.key))
 	must(roms.Connect(ctx, user, "rmm_"+uuid.NewString(), 12))
 	if raFirst {
@@ -115,6 +119,22 @@ func exerciseConvergence(t *testing.T, raFirst bool) {
 	count(1, "retro_observations WHERE value->>'duration_state'='null'")
 	count(1, "retro_observations WHERE value->>'seconds'='3750' AND superseded_at IS NOT NULL")
 	count(1, "retro_ra_progress WHERE earned=2 AND hardcore=2 AND softcore_only=0")
+	const overview = "/api/sync/romm/overview?view="
+	for view, want := range map[string]string{"status": "last_success_at", "titles&game=keep": "romm_estimated", "titles&provider=romm": "JP", "copies&provider=retroachievements&id=7": "existing", "achievements&id=7": "hardcore_at"} {
+		r := getAuth(t, app, overview+view, session)
+		if r.Code != 200 || !strings.Contains(r.Body.String(), want) || strings.Contains(r.Body.String(), fixture.key) || strings.Contains(r.Body.String(), "credentials_cipher") {
+			t.Fatalf("overview %s status %d", view, r.Code)
+		}
+		if view != "status" && strings.TrimSpace(getAuth(t, app, overview+view, second).Body.String()) != "[]" {
+			t.Fatal("cross-account data")
+		}
+	}
+	for _, provider := range []string{"romm", "retroachievements"} {
+		r := getAuth(t, app, "/api/user-games?platform=nintendo-snes&storefront=source:"+provider, session)
+		if r.Code != 200 || !strings.Contains(r.Body.String(), "retro_sources") {
+			t.Fatalf("source filter %s status %d", provider, r.Code)
+		}
+	}
 	count(1, "user_game_platforms WHERE id='existing' AND hours_played=1.5 AND achievements_unlocked=2")
 	sessions.Store(false)
 	must(roms.Sync(ctx, user))
@@ -180,4 +200,9 @@ func exerciseConvergence(t *testing.T, raFirst bool) {
 	must(achievements.Sync(ctx, user))
 	count(1, "user_game_platforms WHERE id='existing' AND hours_played=0 AND achievements_unlocked=1 AND achievements_total=4")
 	count(1, "progress_observations WHERE user_game_platform_id='existing' AND hours_played=1.5 AND achievements_unlocked=2")
+	if postAuth(t, app, "/api/sync/romm/disconnect?provider=romm", session, "{}").Code != 204 {
+		t.Fatal("disconnect")
+	}
+	count(1, "retro_connections WHERE credentials_cipher='' AND provider='romm'")
+	count(6, "retro_titles WHERE connection_id IN (SELECT id FROM retro_connections WHERE provider='romm')")
 }

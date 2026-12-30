@@ -1,3 +1,4 @@
+import { RetroDetails } from '@/components/sync/retro-titles';
 import { NintendoGameActivity } from '@/components/sync/nintendo/observations';
 import { consoles } from '@/api/nintendo';
 import { sanitizePersonalNotes } from '@/lib/sanitize-personal-notes';
@@ -629,6 +630,7 @@ export function GameDetailPage() {
           />
         ))}
       {/* Personal Information Card */}
+      {game.user_id && <RetroDetails user={game.user_id} game={game.id} format={formatDateTime} />}
       <Card>
         <CardHeader>
           <CardTitle>Your Information</CardTitle>

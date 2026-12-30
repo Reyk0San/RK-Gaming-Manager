@@ -7,6 +7,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
+import { RetroBadges } from './retro-badges';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PlatformIconList } from '@/components/ui/platform-icon';
@@ -170,6 +171,7 @@ function GameCard({
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex items-center gap-2">
           <span className="font-medium truncate">{game.game?.title ?? 'Unknown Game'}</span>
+          <RetroBadges game={game} />
           {game.is_loved && <span className="text-red-500 text-sm">&#9829;</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -242,6 +244,7 @@ function GameTable({ games, isLoading, selectedIds, onSelectGame, onClickGame }:
                     <span className="font-medium truncate max-w-xs">
                       {game.game?.title ?? 'Unknown Game'}
                     </span>
+                    <RetroBadges game={game} />
                     {game.is_loved && <span className="text-red-500 text-sm">&#9829;</span>}
                   </div>
                 </TableCell>

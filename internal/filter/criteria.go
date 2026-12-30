@@ -2,6 +2,7 @@ package filter
 
 import (
 	"github.com/uptrace/bun"
+	"strings"
 
 	"github.com/drzero42/nexorious/internal/dbutil"
 )
@@ -136,7 +137,12 @@ func ApplyStorefront(fb *FilterBuilder, storefronts []string) {
 
 	hasUnknown := false
 	known := make([]string, 0, len(storefronts))
+	var sources []string
 	for _, s := range storefronts {
+		if s == "source:romm" || s == "source:retroachievements" {
+			sources = append(sources, strings.TrimPrefix(s, "source:"))
+			continue
+		}
 		if s == "unknown" {
 			hasUnknown = true
 		} else {
@@ -148,6 +154,11 @@ func ApplyStorefront(fb *FilterBuilder, storefronts []string) {
 		return q.WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
 			if len(known) > 0 {
 				q = q.WhereOr("ugp.storefront IN (?)", bun.List(known))
+			}
+			if len(sources) > 0 {
+				q = q.WhereOr(`EXISTS(SELECT 1 FROM retro_links l JOIN retro_connections c ON c.id=l.connection_id
+ WHERE c.user_id=ug.user_id AND l.user_game_platform_id=ugp.id AND l.igdb_id=ug.game_id
+ AND l.match_state='matched' AND c.provider IN (?))`, bun.List(sources))
 			}
 			if hasUnknown {
 				q = q.WhereOr("ugp.storefront IS NULL")

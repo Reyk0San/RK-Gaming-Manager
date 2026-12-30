@@ -27,7 +27,12 @@ func registerAchievements(group *echo.Group, service retro.Achievements, queue *
 		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
 			return echo.NewHTTPError(400, "Invalid RetroAchievements configuration")
 		}
-		err := service.Connect(c.Request().Context(), auth.UserIDFromContext(c), in.Account, in.Key)
+		var err error
+		if c.QueryParam("test") == "true" {
+			err = service.Test(c.Request().Context(), auth.UserIDFromContext(c), in.Account, in.Key)
+		} else {
+			err = service.Connect(c.Request().Context(), auth.UserIDFromContext(c), in.Account, in.Key)
+		}
 		var status *ra.HTTPError
 		switch {
 		case err == nil:
@@ -46,7 +51,7 @@ func registerAchievements(group *echo.Group, service retro.Achievements, queue *
 		user := auth.UserIDFromContext(c)
 		var connected bool
 		ctx := c.Request().Context()
-		if queue == nil || service.DB.NewRaw("SELECT EXISTS(SELECT 1 FROM retro_connections WHERE user_id=? AND provider='retroachievements')", user).Scan(ctx, &connected) != nil {
+		if queue == nil || service.DB.NewRaw("SELECT EXISTS(SELECT 1 FROM retro_connections WHERE user_id=? AND provider='retroachievements' AND credentials_cipher<>'')", user).Scan(ctx, &connected) != nil {
 			return echo.NewHTTPError(503, "RetroAchievements queue unavailable")
 		}
 		if !connected {

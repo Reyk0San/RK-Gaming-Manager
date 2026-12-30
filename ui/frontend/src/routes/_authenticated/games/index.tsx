@@ -126,6 +126,8 @@ function GamesPageContent() {
     const storefrontLabels = Object.fromEntries(
       (storefronts ?? []).map((sf) => [sf.name, sf.display_name]),
     );
+    storefrontLabels['source:romm'] = 'RomM source';
+    storefrontLabels['source:retroachievements'] = 'RetroAchievements activity';
     return buildLibraryTitle(filters, sortBy, sortOrder, { platformLabels, storefrontLabels });
   }, [filters, sortBy, sortOrder, platforms, storefronts]);
   useDocumentTitleOverride(documentTitle);

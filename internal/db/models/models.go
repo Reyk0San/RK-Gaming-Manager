@@ -307,6 +307,7 @@ type ProgressManualOverride struct {
 	UpdatedAt            time.Time `bun:"updated_at" json:"updated_at"`
 }
 type ProgressObservation struct {
+	SourceAccountID      *string `bun:"source_account_id" json:"-"`
 	bun.BaseModel        `bun:"table:progress_observations"`
 	UserGamePlatformID   string     `bun:"user_game_platform_id,pk" json:"-"`
 	HoursPlayed          *float64   `bun:"hours_played" json:"hours_played"`

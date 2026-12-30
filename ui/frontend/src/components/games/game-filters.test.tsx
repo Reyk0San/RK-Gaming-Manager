@@ -971,8 +971,25 @@ describe('GameFilters', () => {
         );
 
       // Verify options are sorted alphabetically
-      // Expected order: Epic Games Store, Steam, Unknown
-      expect(options).toEqual(['Epic Games Store', 'Steam', 'Unknown']);
+      expect(options).toEqual([
+        'Epic Games Store',
+        'Source · RetroAchievements',
+        'Source · RomM',
+        'Steam',
+        'Unknown',
+      ]);
+    });
+
+    it('filters by activity independently of ownership', async () => {
+      const user = userEvent.setup();
+      const onFiltersChange = vi.fn();
+      render(<GameFilters {...defaultProps} onFiltersChange={onFiltersChange} />);
+      await user.click(screen.getByRole('button', { name: /more filters/i }));
+      await user.click(screen.getByText('Storefronts').closest('button')!);
+      await user.click(screen.getByText('Source · RetroAchievements'));
+      expect(onFiltersChange).toHaveBeenCalledWith(
+        expect.objectContaining({ storefronts: ['source:retroachievements'] }),
+      );
     });
 
     it('can select Unknown platform filter', async () => {

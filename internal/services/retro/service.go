@@ -27,6 +27,14 @@ type connection struct {
 var ErrChanged = errors.New("RomM account or configuration changed")
 
 func (s Service) Connect(ctx context.Context, user, token string, physical int) error {
+	return s.connect(ctx, user, token, physical, true)
+}
+
+func (s Service) Test(ctx context.Context, user, token string, physical int) error {
+	return s.connect(ctx, user, token, physical, false)
+}
+
+func (s Service) connect(ctx context.Context, user, token string, physical int, save bool) error {
 	base := strings.TrimRight(s.Base, "/")
 	if user == "" || physical < 0 || s.Cipher == nil {
 		return romm.ErrConfig
@@ -38,6 +46,9 @@ func (s Service) Connect(ctx context.Context, user, token string, physical int) 
 	account, err := client.Identity(ctx)
 	if err != nil {
 		return err
+	}
+	if !save {
+		return nil
 	}
 	cipher, err := s.Cipher.Encrypt([]byte(token))
 	if err != nil {

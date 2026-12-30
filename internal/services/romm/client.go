@@ -29,13 +29,17 @@ type Client struct {
 }
 
 // base is supplied by the administrator, never by a sync request.
-func New(base, token string) (*Client, error) {
+func ValidBase(base string) bool {
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return nil, ErrConfig
+		return false
 	}
-	if !strings.HasPrefix(token, "rmm_") || len(token) <= 4 || strings.ContainsAny(token, " \r\n\t") {
+	return true
+}
+
+func New(base, token string) (*Client, error) {
+	if !ValidBase(base) || !strings.HasPrefix(token, "rmm_") || len(token) <= 4 || strings.ContainsAny(token, " \r\n\t") {
 		return nil, ErrConfig
 	}
 	return &Client{base: strings.TrimRight(base, "/") + "/api", token: token, http: &http.Client{

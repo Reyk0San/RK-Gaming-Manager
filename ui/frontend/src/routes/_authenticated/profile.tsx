@@ -1,3 +1,4 @@
+import { RetroSettings } from '@/components/sync/retro-settings';
 import { NintendoCard } from '@/components/sync/nintendo/card';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
@@ -567,6 +568,7 @@ function ProfilePage() {
           {/* Preferences Section */}
           <PreferencesSection />
           <NintendoCard />
+          {user && <RetroSettings key={user.id} user={user.id} />}
 
           {/* Notifications Section */}
           <NotificationsSection />

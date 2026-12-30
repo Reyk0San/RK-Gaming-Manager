@@ -49,6 +49,7 @@ type createUserGameRequest struct {
 }
 
 type playtimeResponse struct {
+	Retro           bool       `json:"retro,omitempty"`
 	ManualHours     *float64   `json:"manual_hours"`
 	ObservedHours   *float64   `json:"observed_hours"`
 	ObservedAt      *time.Time `json:"observed_at"`
@@ -124,6 +125,7 @@ func toUserGamePlatformResponse(ugp models.UserGamePlatform) userGamePlatformRes
 		resp.AchievementsTotal = resp.AchievementProgress.ManualTotal
 	}
 	if observed := ugp.ObservedProgress; !ugp.ObservationHidden && observed != nil {
+		resp.Playtime.Retro = observed.SourceAccountID != nil && strings.HasPrefix(*observed.SourceAccountID, "retro:")
 		resp.Playtime.ProjectedAt = observed.ProjectedAt
 		if !isXbox {
 			resp.Playtime.ObservedHours = observed.HoursPlayed
@@ -179,6 +181,7 @@ type playtimeTotalResponse struct {
 // userGameWithPlatformsResponse wraps UserGame but serialises Platforms as DTOs with
 // nested details and exposes the sum of platform hours and its coverage.
 type userGameWithPlatformsResponse struct {
+	RetroSources []string `json:"retro_sources,omitempty"`
 	models.UserGame
 	HoursPlayed    float64                    `json:"hours_played"`
 	PlaytimeTotal  playtimeTotalResponse      `json:"playtime_total"`
@@ -438,6 +441,27 @@ func (h *UserGamesHandler) HandleListUserGames(c *echo.Context) error {
 		dtos[i] = toUserGameWithPlatformsResponse(ug)
 	}
 
+	if len(dtos) > 0 {
+		ids := make([]string, len(dtos))
+		sources := make(map[string][]string)
+		for i := range dtos {
+			ids[i] = dtos[i].ID
+		}
+		var rows []struct{ ID, Provider string }
+		if err := h.db.NewRaw(`SELECT DISTINCT g.id,c.provider FROM user_games g JOIN retro_copies p ON p.user_id=g.user_id AND p.game_id=g.game_id
+ JOIN user_game_platforms u ON u.id=p.id AND u.user_game_id=g.id
+ JOIN retro_links l ON l.user_game_platform_id=p.id AND l.igdb_id=g.game_id AND l.match_state='matched'
+ JOIN retro_connections c ON c.id=l.connection_id AND c.user_id=g.user_id
+ WHERE g.user_id=? AND g.id IN (?) ORDER BY g.id,c.provider`, userID, bun.List(ids)).Scan(ctx, &rows); err != nil {
+			return echo.NewHTTPError(500, "database error")
+		}
+		for _, row := range rows {
+			sources[row.ID] = append(sources[row.ID], row.Provider)
+		}
+		for i := range dtos {
+			dtos[i].RetroSources = sources[dtos[i].ID]
+		}
+	}
 	if poolID != "" && len(dtos) > 0 {
 		pageIDs := make([]string, len(dtos))
 		for i := range dtos {

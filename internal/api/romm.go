@@ -17,6 +17,7 @@ import (
 )
 
 func registerRomM(group *echo.Group, service retro.Service, queue *river.Client[pgx.Tx]) {
+	registerRetroUI(group, service)
 	group.POST("/association", func(c *echo.Context) error {
 		var decision retro.Decision
 		dec := json.NewDecoder(http.MaxBytesReader(c.Response(), c.Request().Body, 4096))
@@ -44,7 +45,12 @@ func registerRomM(group *echo.Group, service retro.Service, queue *river.Client[
 		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
 			return echo.NewHTTPError(400, "Invalid RomM connection")
 		}
-		err := service.Connect(c.Request().Context(), user, in.Token, in.Physical)
+		var err error
+		if c.QueryParam("test") == "true" {
+			err = service.Test(c.Request().Context(), user, in.Token, in.Physical)
+		} else {
+			err = service.Connect(c.Request().Context(), user, in.Token, in.Physical)
+		}
 		switch {
 		case err == nil:
 			return c.NoContent(204)
@@ -60,7 +66,7 @@ func registerRomM(group *echo.Group, service retro.Service, queue *river.Client[
 		ctx := c.Request().Context()
 		user := auth.UserIDFromContext(c)
 		var connected bool
-		if queue == nil || service.DB.NewRaw("SELECT EXISTS(SELECT 1 FROM retro_connections WHERE user_id=? AND provider='romm')", user).Scan(ctx, &connected) != nil {
+		if queue == nil || service.DB.NewRaw("SELECT EXISTS(SELECT 1 FROM retro_connections WHERE user_id=? AND provider='romm' AND credentials_cipher<>'')", user).Scan(ctx, &connected) != nil {
 			return echo.NewHTTPError(503, "RomM queue unavailable")
 		}
 		if !connected {

@@ -27,7 +27,7 @@ export function PlatformPlaytime({
   const isPlayStation = platform.storefront === 'playstation-store';
   const isXboxLinked =
     platform.storefront === 'microsoft-store' && platform.external_game_id != null;
-  const source = progressSourceLabel(platform);
+  const source = platform.playtime?.retro ? 'Retro sources' : progressSourceLabel(platform);
   const unknown =
     isPlayStation && manual == null && observed == null && platform.hours_played === 0;
   const effective = unknown ? null : platform.hours_played;
