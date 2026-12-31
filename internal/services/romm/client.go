@@ -127,6 +127,42 @@ type Session struct {
 	Milliseconds int64           `json:"-"`
 	Updated      time.Time       `json:"updated_at"`
 }
+
+// RomM 5.5.2 can serialize session timestamps without an offset. Its
+// play_sessions_handler and utils.datetime.to_utc interpret these as UTC.
+type sessionTimestamp time.Time
+
+func (t *sessionTimestamp) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		parsed, err = time.ParseInLocation("2006-01-02T15:04:05", value, time.UTC)
+		if err != nil {
+			return ErrPartial
+		}
+	}
+	*t = sessionTimestamp(parsed)
+	return nil
+}
+
+func (s *Session) UnmarshalJSON(data []byte) error {
+	type fields Session
+	return json.Unmarshal(data, &struct {
+		*fields
+		Start   *sessionTimestamp `json:"start_time"`
+		End     *sessionTimestamp `json:"end_time"`
+		Updated *sessionTimestamp `json:"updated_at"`
+	}{
+		fields:  (*fields)(s),
+		Start:   (*sessionTimestamp)(&s.Start),
+		End:     (*sessionTimestamp)(&s.End),
+		Updated: (*sessionTimestamp)(&s.Updated),
+	})
+}
+
 type Snapshot struct {
 	Platforms         []Platform
 	ROMs              []ROM

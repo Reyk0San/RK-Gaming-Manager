@@ -2,15 +2,53 @@ package romm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+func TestRomM552Session(t *testing.T) {
+	body, err := os.ReadFile("testdata/play-sessions-5.5.2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []Session
+	if err := json.Unmarshal(body, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatal("missing session")
+	}
+	s := rows[0]
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	if !s.Start.Equal(start) || !s.End.Equal(start.Add(time.Hour)) || !s.Updated.Equal(start.Add(time.Hour+2*time.Second)) || string(s.Duration) != "1800000" {
+		t.Fatal("session timestamps or measured duration changed")
+	}
+}
+
+func TestSessionTimeFormats(t *testing.T) {
+	for _, value := range []string{"2026-01-01T10:00:00.123", "2026-01-01T10:00:00.123Z", "2026-01-01T11:00:00.123+01:00"} {
+		var s Session
+		err := json.Unmarshal([]byte(fmt.Sprintf(`{"start_time":%q}`, value)), &s)
+		if err != nil || !s.Start.Equal(time.Date(2026, 1, 1, 10, 0, 0, 123000000, time.UTC)) {
+			t.Errorf("wrong instant for %s", value)
+		}
+	}
+	for _, value := range []string{"", "2026-02-30T10:00:00", "2026-01-01", "2026-01-01T10:00:00+", "not-a-date"} {
+		var s Session
+		if json.Unmarshal([]byte(fmt.Sprintf(`{"updated_at":%q}`, value)), &s) == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+}
 
 func TestSessionPages(t *testing.T) {
 	const row = `{"id":%d,"user_id":7,"rom_id":2,"start_time":"2026-01-02T10:00:00Z","end_time":"2026-01-02T11:00:00Z","updated_at":"2026-01-02T11:00:00Z"%s}`

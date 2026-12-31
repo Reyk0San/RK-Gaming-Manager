@@ -1,5 +1,27 @@
 # Qualification RomM 5.5.2 sur Sanctuary
 
+## RET-INC-01 — Dates des sessions
+
+Le relevé anonymisé de Sanctuary contient 30 sessions, avec 90 valeurs
+`start_time`, `end_time` et `updated_at` au format `YYYY-MM-DDTHH:MM:SS`.
+Le décodage JSON standard de Go attend un décalage explicite pour ces
+champs `time.Time`. Sur le checkpoint daf9e7c, une seule date sans décalage
+invalide toute la page avant la transaction d’import. Le worker signale
+alors « RomM sync failed ». Les dates `rom_user.last_played` ont un format
+distinct et ne sont pas concernées.
+
+Le client applique la convention UTC de [RomM 5.5.2](https://github.com/rommapp/romm/blob/5.5.2/backend/handler/database/play_sessions_handler.py)
+et de [to_utc](https://github.com/rommapp/romm/blob/5.5.2/backend/utils/datetime.py)
+aux trois champs de session sans fuseau. Un décalage explicite conserve
+son instant. Une date invalide bloque toujours la page. Seul `duration_ms`
+fournit la durée mesurée.
+
+La fixture `internal/services/romm/testdata/play-sessions-5.5.2.json`
+reproduit la structure observée avec des valeurs synthétiques. Sa durée
+de 30 minutes diffère volontairement de l’intervalle d’une heure.
+Les tests TestRomM552Session et TestRomMImport reproduisent l’échec
+avant correction puis vérifient les instants UTC et la persistance.
+
 Utiliser une instance **RK de qualification** avec sa propre base PostgreSQL, son worker River et ses clés de test. Utiliser uniquement des lectures sur Sanctuary. Consigner le SHA de la branche, la version RomM, le nombre de ROMs visibles et la date du contrôle. Garder les identifiants, les en-têtes et les fichiers de configuration locaux hors du rapport.
 
 ## Préparation

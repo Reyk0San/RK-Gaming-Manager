@@ -52,7 +52,7 @@ func TestRomMImport(t *testing.T) {
 				fmt.Fprint(w, `[{"id":4}]`)
 				return
 			}
-			fmt.Fprint(w, `[{"id":1,"user_id":7,"rom_id":1,"device_id":"pc","start_time":"2026-01-01T10:00:00Z","end_time":"2026-01-01T11:00:00Z","duration_ms":1800000,"updated_at":"2026-01-01T11:00:00Z"},
+			fmt.Fprint(w, `[{"id":1,"user_id":7,"rom_id":1,"device_id":"pc","start_time":"2026-01-01T10:00:00","end_time":"2026-01-01T11:00:00","duration_ms":1800000,"updated_at":"2026-01-01T11:00:02"},
  {"id":2,"user_id":7,"rom_id":2,"start_time":"2026-01-02T10:00:00Z","end_time":"2026-01-02T11:00:00Z","duration_ms":3600000,"updated_at":"2026-01-02T11:00:00Z"},
  {"id":3,"user_id":7,"rom_id":4,"start_time":"2026-01-03T10:00:00Z","end_time":"2026-01-03T10:01:00Z","duration_ms":0,"updated_at":"2026-01-03T10:01:00Z"}]`)
 		default:
@@ -131,6 +131,7 @@ func TestRomMImport(t *testing.T) {
 	count(1, "retro_links WHERE external_id=7 AND match_state='pending'")
 	count(1, "retro_events WHERE duration_ms=0")
 	count(1, "retro_events WHERE device_id='pc' AND duration_ms=1800000")
+	count(1, "retro_events WHERE device_id='pc' AND started_at='2026-01-01 10:00:00+00' AND ended_at='2026-01-01 11:00:00+00' AND source_updated_at='2026-01-01 11:00:02+00'")
 	count(1, "retro_titles WHERE variant_data->'regions'='[\"JP\"]'::jsonb")
 	count(2, "user_games")
 	partial.Store(true)
