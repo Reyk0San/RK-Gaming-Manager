@@ -80,7 +80,7 @@ func exerciseConvergence(t *testing.T, raFirst bool) {
 	exec(`INSERT INTO user_game_platforms(id,user_game_id,platform,storefront) VALUES
  ('existing','keep','nintendo-snes','romm'),('foreign','other','nintendo-snes','physical')`)
 	fixture := &raFixture{key: uuid.NewString()}
-	achievements := retro.Achievements{DB: testDB, Cipher: testEncrypter, Client: ra.New(ratelimit.NewLocal(1000, 100), fixture)}
+	achievements := retro.Achievements{DB: testDB, Cipher: testEncrypter, Client: ra.New(ratelimit.NewLocal(1000, 100), fixture, "test")}
 	roms := retro.Service{DB: testDB, Cipher: testEncrypter, Base: srv.URL}
 	must := func(err error) {
 		t.Helper()

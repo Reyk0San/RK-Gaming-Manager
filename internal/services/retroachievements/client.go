@@ -32,12 +32,13 @@ type HTTPError struct {
 func (e *HTTPError) Error() string { return fmt.Sprintf("RetroAchievements HTTP %d", e.Status) }
 
 type Client struct {
-	limit ratelimit.Limiter
-	http  *http.Client
+	limit     ratelimit.Limiter
+	http      *http.Client
+	userAgent string
 }
 
-func New(limit ratelimit.Limiter, transport http.RoundTripper) *Client {
-	return &Client{limit: limit, http: &http.Client{
+func New(limit ratelimit.Limiter, transport http.RoundTripper, version string) *Client {
+	return &Client{limit: limit, userAgent: "RK-Gaming-Manager/" + version, http: &http.Client{
 		Timeout: 25 * time.Second, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -67,6 +68,7 @@ func (c *Client) get(ctx context.Context, key, method string, q url.Values, out 
 	if err != nil {
 		return ErrAccount
 	}
+	req.Header.Set("User-Agent", c.userAgent)
 	res, err := c.http.Do(req) // #nosec G704 -- fixed HTTPS origin and internal endpoint names; no redirects.
 	if err != nil {
 		return ErrNetwork

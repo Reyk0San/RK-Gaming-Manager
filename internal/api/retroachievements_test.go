@@ -25,6 +25,9 @@ type raFixture struct {
 }
 
 func (f *raFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.UserAgent() != "RK-Gaming-Manager/test" {
+		return nil, errors.New("missing versioned RK user agent")
+	}
 	q := req.URL.Query()
 	if q.Get("y") != f.key {
 		return nil, errors.New("authentication")
@@ -95,7 +98,7 @@ func TestRetroAchievementsSync(t *testing.T) {
 	user, session := setupUserGamesUser(t, testDB, app, "ra-owner")
 	other, second := setupUserGamesUser(t, testDB, app, "ra-other")
 	fixture := &raFixture{key: uuid.NewString(), limited: true}
-	svc := retro.Achievements{DB: testDB, Cipher: testEncrypter, Client: ra.New(ratelimit.NewLocal(1000, 100), fixture)}
+	svc := retro.Achievements{DB: testDB, Cipher: testEncrypter, Client: ra.New(ratelimit.NewLocal(1000, 100), fixture, "test")}
 	if err := svc.Connect(ctx, user, "Alice", fixture.key); err != nil {
 		t.Fatal(err)
 	}

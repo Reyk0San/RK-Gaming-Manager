@@ -515,7 +515,7 @@ func registerRoutes(e *echo.Echo, encrypter *crypto.Encrypter, cfg *config.Confi
 		registerXbox(syncGroup.Group("/xbox"), xbox, enqueueXboxMetadata)
 		registerNintendo(syncGroup.Group("/nintendo"), db, igdbClient, enqueueXboxMetadata)
 		registerRomM(syncGroup.Group("/romm"), retro.Service{DB: db, Cipher: encrypter, Base: cfg.RomMURL, Catalog: igdbClient}, riverClient)
-		registerAchievements(syncGroup.Group("/retroachievements"), retro.NewAchievements(db, encrypter), riverClient)
+		registerAchievements(syncGroup.Group("/retroachievements"), retro.NewAchievements(db, encrypter, version), riverClient)
 	}
 
 	// Static cover art files from disk

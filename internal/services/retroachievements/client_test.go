@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -29,8 +30,33 @@ func fixture(t *testing.T, reply func(*http.Request) (int, string)) (*Client, st
 			return nil, errors.New(secret)
 		}
 		return &http.Response{StatusCode: code, Header: http.Header{"Retry-After": {"17"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
-	}))
+	}), "6.7.0-qual.c2")
 	return c, secret
+}
+
+func TestProfileRETINC07(t *testing.T) {
+	body, err := os.ReadFile("testdata/ret-inc-07.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, key := fixture(t, func(r *http.Request) (int, string) {
+		if r.URL.Path != "/API/API_GetUserProfile.php" || r.URL.Query().Get("u") != "player" {
+			t.Fatal("unexpected profile request")
+		}
+		// Replay the two observed outcomes without sending credentials to a server.
+		if r.UserAgent() != "RK-Gaming-Manager/6.7.0-qual.c2" {
+			return http.StatusForbidden, ""
+		}
+		return http.StatusOK, string(body)
+	})
+	p, err := c.Profile(t.Context(), key, "player")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ID != 42 || p.User != "player" || p.ULID == "" || p.TotalPoints == nil || *p.TotalPoints != 120 ||
+		p.TotalSoftcorePoints == nil || *p.TotalSoftcorePoints != 30 {
+		t.Fatal("unexpected profile")
+	}
 }
 
 func TestProfileFailures(t *testing.T) {

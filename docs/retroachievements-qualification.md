@@ -2,6 +2,20 @@
 
 Utiliser un serveur RK de qualification, sa base PostgreSQL isolée et son worker River. Consigner le SHA de la branche, l'heure UTC et les effectifs observés. Exécuter les essais de panne uniquement sur fixtures.
 
+## RET-INC-07 · identification du client
+
+Sur Sanctuary, le test de profil remontait une erreur de compte. Le client traduit un refus HTTP 403 en erreur d’authentification. Depuis le conteneur, le même profil et la même clé Web ont donné les résultats suivants sur `API_GetUserProfile.php`.
+
+| En-tête User-Agent du diagnostic Python | Ordre des paramètres | HTTP |
+|---|---|---|
+| Défaut de http.client | y, u | 200 |
+| Go-http-client/1.1 | u, y puis y, u | 403 dans les deux cas |
+| RK-Gaming-Manager/6.7.0-qual.c1 | y, u | 200 |
+
+Le refus lié à l’identification générique a été reproduit en HTTP/1.1. Ces essais ne déterminent ni la politique du fournisseur ni la version HTTP négociée par Go. RK omettait son identification explicite. Le client commun envoie désormais `RK-Gaming-Manager/<version>` pour le profil et toutes les lectures du worker. Les refus 403 restent des erreurs. Aucun changement de quota, de clé ou de données.
+
+La fixture ret-inc-07.json reconstitue les cinq champs et types observés avec des valeurs fictives. Le test simule le refus 403 sans conserver de corps d’erreur. Les tests de synchronisation vérifient aussi l’en-tête sur les autres endpoints. Après autorisation, reprendre sur Test connection dans le profil de qualification, synchronisation automatique décochée. Attendre la confirmation avant enregistrement. Ne jamais copier d’URL de requête, de clé ou de réponse brute.
+
 ## Connexion et synchronisation
 
 1. Obtenir la Web API Key via les paramètres du compte RA. La stocker dans un coffre local. Dans un client HTTP sans historique ni journal des corps, injecter le secret au moment de la requête. Utiliser une session RK authentifiée en HTTPS. Exclure les URL sortantes des traces HTTP car RA transporte la clé dans la requête.

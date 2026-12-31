@@ -22,9 +22,9 @@ type Achievements struct {
 	Client *ra.Client
 }
 
-func NewAchievements(db *bun.DB, cipher *crypto.Encrypter) Achievements {
+func NewAchievements(db *bun.DB, cipher *crypto.Encrypter, version string) Achievements {
 	// Share a conservative request budget between API and River processes.
-	return Achievements{db, cipher, ra.New(ratelimit.NewPostgres(db, "retroachievements", 1, 1), nil)}
+	return Achievements{db, cipher, ra.New(ratelimit.NewPostgres(db, "retroachievements", 1, 1), nil, version)}
 }
 
 func (s Achievements) Connect(ctx context.Context, user, account, key string) error {
