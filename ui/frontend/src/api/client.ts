@@ -90,6 +90,15 @@ export async function apiCall(path: string, options: ApiCallOptions = {}): Promi
   const url = buildUrl(path, params);
   const response = await fetch(url, {
     ...fetchOptions,
+    ...(fetchOptions.method === 'GET' &&
+    (path.startsWith('/user-games') || path === '/sync/romm/overview')
+      ? {
+          signal: AbortSignal.any([
+            AbortSignal.timeout(15000),
+            ...(fetchOptions.signal ? [fetchOptions.signal] : []),
+          ]),
+        }
+      : {}),
     headers,
     credentials: 'include',
   });

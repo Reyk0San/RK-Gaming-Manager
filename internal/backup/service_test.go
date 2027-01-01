@@ -21,6 +21,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/drzero42/nexorious/internal/backup"
+	"github.com/drzero42/nexorious/internal/crypto"
 )
 
 // createTarGzWithFiles creates a .tar.gz archive with the given file name→content map.
@@ -292,6 +293,22 @@ func TestRestoreBackup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	cipher, err := crypto.NewEncrypter(strings.Repeat("x", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := cipher.Encrypt([]byte("isolated-fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE retro_connections SET credentials_cipher=? WHERE user_id='progress-owner'", encrypted); err != nil {
+		t.Fatal(err)
+	}
+	cover := filepath.Join(storageDir, "cover_art", "9900.jpg")
+	if err = os.WriteFile(cover, []byte("original fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	id, err := svc.CreateBackup("manual")
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
@@ -301,6 +318,12 @@ func TestRestoreBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err = os.WriteFile(cover, []byte("changed fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE retro_connections SET credentials_cipher='' WHERE user_id='progress-owner'"); err != nil {
+		t.Fatal(err)
+	}
 	var restoredDB *bun.DB
 	restoreOpts := backup.RestoreOpts{
 		SkipPreRestore: true,
@@ -330,6 +353,16 @@ func TestRestoreBackup(t *testing.T) {
 		queryDB = db
 	}
 
+	var restoredCipher string
+	if err = queryDB.NewRaw("SELECT credentials_cipher FROM retro_connections WHERE user_id='progress-owner'").Scan(ctx, &restoredCipher); err != nil || restoredCipher != encrypted {
+		t.Fatal("ciphertext not restored")
+	}
+	if plain, err := cipher.Decrypt(restoredCipher); err != nil || string(plain) != "isolated-fixture" {
+		t.Fatal("credential recovery failed")
+	}
+	if content, err := os.ReadFile(cover); err != nil || string(content) != "original fixture" {
+		t.Fatal("cover not restored")
+	}
 	var manual, observed, effective float64
 	if err := queryDB.NewRaw(`SELECT m.hours_played,o.hours_played,p.hours_played
         FROM user_game_platforms p JOIN progress_manual_overrides m ON m.user_game_platform_id=p.id

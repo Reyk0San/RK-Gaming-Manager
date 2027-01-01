@@ -163,8 +163,10 @@ function GameCard({
       )}
       <GameCover game={game} className="h-16 w-12 shrink-0" />
       <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="flex items-center gap-2">
-          <span className="font-medium truncate">{game.game?.title ?? 'Unknown Game'}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium [overflow-wrap:anywhere]">
+            {game.game?.title ?? 'Unknown Game'}
+          </span>
           <RetroBadges game={game} />
           {game.is_loved && <span className="text-red-500 text-sm">&#9829;</span>}
         </div>

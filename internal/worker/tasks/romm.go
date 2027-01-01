@@ -23,7 +23,9 @@ func retroInsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		MaxAttempts: 3,
 		UniqueOpts: river.UniqueOpts{
-			ByArgs: true,
+			// Both retro imports update the same account projections.
+			ExcludeKind: true,
+			ByArgs:      true,
 			ByState: []rivertype.JobState{
 				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning,
 				rivertype.JobStateRetryable, rivertype.JobStateScheduled,

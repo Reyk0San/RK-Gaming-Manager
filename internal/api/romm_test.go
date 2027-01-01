@@ -330,3 +330,30 @@ func TestRomMMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAccountRetroSyncExclusion(t *testing.T) {
+	q := newTestRiverClient(t)
+	ctx := context.Background()
+	user := uuid.NewString()
+	first, err := q.Insert(ctx, tasks.RomMArgs{UserID: user}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []river.JobArgs{tasks.AchievementsArgs{UserID: user}, tasks.RomMArgs{UserID: user}} {
+		second, err := q.Insert(ctx, args, nil)
+		if err != nil || !second.UniqueSkippedAsDuplicate || second.Job.ID != first.Job.ID || second.Job.Kind != first.Job.Kind {
+			t.Fatalf("expected same active job: %v %v", second, err)
+		}
+	}
+	other, err := q.Insert(ctx, tasks.AchievementsArgs{UserID: uuid.NewString()}, nil)
+	if err != nil || other.UniqueSkippedAsDuplicate {
+		t.Fatalf("blocked another user: %v", err)
+	}
+	if _, err := q.JobCancel(ctx, first.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := q.Insert(ctx, tasks.AchievementsArgs{UserID: user}, nil)
+	if err != nil || next.UniqueSkippedAsDuplicate {
+		t.Fatalf("blocked after cancellation: %v", err)
+	}
+}

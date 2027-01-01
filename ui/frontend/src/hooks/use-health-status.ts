@@ -6,10 +6,19 @@ export interface HealthStatus {
   backup_available: boolean;
 }
 
-export function useHealthStatus() {
+export function useHealthStatus(monitor = false) {
   return useQuery<HealthStatus>({
     queryKey: ['health'],
-    queryFn: () => fetch('/health').then((r) => r.json() as Promise<HealthStatus>),
+    queryFn: async () => {
+      const r = await fetch('/health', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+      if (!r.ok) throw new Error('Health check failed');
+      const health: HealthStatus = await r.json();
+      if (health.status !== 'ok') throw new Error('Server unavailable');
+      return health;
+    },
+    retry: false,
+    networkMode: 'always',
+    refetchInterval: monitor ? (query) => (query.state.status === 'error' ? 5000 : 30000) : false,
     staleTime: 60_000,
     refetchOnWindowFocus: true,
   });

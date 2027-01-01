@@ -266,3 +266,18 @@ it('labels activity separately on collection cards', () => {
   screen.getByText('RomM');
   screen.getByText('RA activity');
 });
+
+it('locks both retro imports until the accepted job completes', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue([
+    { provider: 'romm', connected: true },
+    { provider, connected: true },
+  ]);
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ job_id: 'romm-77' });
+  render(<RetroSettings user="one" />);
+  const [first, second] = await screen.findAllByText('Sync now');
+  fireEvent.click(first!);
+  fireEvent.click(second!);
+  await screen.findByText(/Sync queued/);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(second).toBeDisabled();
+});

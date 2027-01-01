@@ -8,7 +8,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RetroReview, Retry } from './retro-titles';
 
-function errorText(error: unknown) {
+function errorText(error: unknown, sync: boolean) {
+  if (sync && error instanceof ApiErrorException && error.status === 409)
+    return 'Another sync is active or the connection has changed. Check sync status.';
   switch (error instanceof ApiErrorException ? error.status : 0) {
     case 400:
       return 'Check the account, secret and read permissions.';
@@ -38,6 +40,8 @@ function result(c: Connection) {
 }
 
 export function RetroSettings({ user }: { user: string }) {
+  const lock = useRef(false);
+  const [posting, setPosting] = useState(false);
   const waiting = useRef(false);
   const query = useRetro<Connection>(user, 'status');
   const refresh = query.refetch;
@@ -59,7 +63,7 @@ export function RetroSettings({ user }: { user: string }) {
     waiting.current = busy;
     if (!busy) return;
     const timer = window.setInterval(async () => {
-      const { data } = await refresh();
+      const { data } = await refresh({ cancelRefetch: false });
       if (data)
         setQueued((old) =>
           Object.fromEntries(
@@ -71,13 +75,24 @@ export function RetroSettings({ user }: { user: string }) {
     }, 3000);
     return () => window.clearInterval(timer);
   }, [busy, refresh, cache, user]);
-  if (query.isError) return <Retry retry={query.refetch} />;
+  if (query.isError || query.isPaused) return <Retry retry={query.refetch} />;
   if (!query.data) return <p role="status">Loading retro connections…</p>;
   return (
     <>
       {query.data.map((c) => (
         <ProviderCard
-          key={c.provider}
+          key={user + c.provider}
+          blocked={!!busy || posting}
+          acquire={() => {
+            if (lock.current || busy) return false;
+            lock.current = true;
+            setPosting(true);
+            return true;
+          }}
+          release={() => {
+            lock.current = false;
+            setPosting(false);
+          }}
           c={c}
           user={user}
           queued={!!queued[c.provider] && queued[c.provider] !== c.job_id}
@@ -90,12 +105,18 @@ export function RetroSettings({ user }: { user: string }) {
 }
 
 function ProviderCard({
+  blocked,
+  acquire,
+  release,
   c,
   user,
   queued,
   onQueue,
   refresh,
 }: {
+  blocked: boolean;
+  acquire: () => boolean;
+  release: () => void;
   c: Connection;
   user: string;
   queued: boolean;
@@ -110,13 +131,14 @@ function ProviderCard({
   const [saving, setSaving] = useState(false);
   const [review, setReview] = useState(false);
   const form = useRef<HTMLFormElement>(null);
-  const busy = queued || c.status === 'processing' || c.status === 'pending';
+  const busy = blocked || queued || c.status === 'processing' || c.status === 'pending';
   async function run(action: 'test' | 'connect' | 'sync' | 'disconnect') {
     if (
       action === 'disconnect' &&
       !window.confirm('Remove the saved secret? Library data and history will be kept.')
     )
       return;
+    if (!acquire()) return;
     setFailure('');
     setMessage('');
     setSaving(true);
@@ -148,9 +170,10 @@ function ProviderCard({
         onQueue(job.job_id);
       }
     } catch (err) {
-      setFailure(errorText(err));
+      setFailure(errorText(err, action === 'sync'));
     } finally {
       setSaving(false);
+      release();
       void refresh();
     }
   }

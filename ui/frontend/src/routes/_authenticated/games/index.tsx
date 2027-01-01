@@ -1,3 +1,4 @@
+import { LibraryResults } from '@/components/games/library-results';
 import { createFileRoute, Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Suspense, useMemo, useCallback, useState, useEffect } from 'react';
 import { Plus } from 'lucide-react';
@@ -206,7 +207,8 @@ function GamesPageContent() {
     [filterFields, sortBy, sortOrder],
   );
 
-  const { data, isLoading, refetch } = useUserGames(listQueryParams);
+  const query = useUserGames(listQueryParams);
+  const { data, isLoading, refetch } = query;
   const games = useMemo(() => data?.items ?? [], [data?.items]);
   const totalCount = data?.total ?? 0;
   const visibleCount = games.length;
@@ -352,7 +354,7 @@ function GamesPageContent() {
   return (
     <div className="space-y-6">
       {/* Page header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
         <div className="flex items-center gap-4">
           <h1 className="text-2xl font-bold">Game Library</h1>
           {data && (
@@ -381,61 +383,63 @@ function GamesPageContent() {
         onSortOrderToggle={handleSortOrderToggle}
       />
 
-      {/* Top pagination bar — includes per-page selector */}
-      {data && (
-        <GamesPagination
-          page={currentPage}
-          perPage={currentPerPage}
-          totalPages={data.pages}
-          totalCount={data.total}
-          onPageChange={handlePageChange}
-          onPerPageChange={handlePerPageChange}
-          showPerPageSelector={true}
-        />
-      )}
+      <LibraryResults query={query}>
+        {/* Top pagination bar — includes per-page selector */}
+        {data && (
+          <GamesPagination
+            page={currentPage}
+            perPage={currentPerPage}
+            totalPages={data.pages}
+            totalCount={data.total}
+            onPageChange={handlePageChange}
+            onPerPageChange={handlePerPageChange}
+            showPerPageSelector={true}
+          />
+        )}
 
-      {/* Bulk actions */}
-      <BulkActions
-        selectedIds={selectedIds}
-        onClearSelection={clearSelection}
-        onSuccess={() => refetch()}
-        selectionMode={selectionMode}
-        visibleCount={visibleCount}
-        totalCount={totalCount}
-        onSelectAllClick={handleSelectAllClick}
-      />
-
-      {/* Games display */}
-      {viewMode === 'grid' ? (
-        <GameGrid
-          games={games}
-          isLoading={isLoading}
+        {/* Bulk actions */}
+        <BulkActions
           selectedIds={selectedIds}
-          onSelectGame={handleSelectGame}
-          onClickGame={handleClickGame}
+          onClearSelection={clearSelection}
+          onSuccess={() => refetch()}
+          selectionMode={selectionMode}
+          visibleCount={visibleCount}
+          totalCount={totalCount}
+          onSelectAllClick={handleSelectAllClick}
         />
-      ) : (
-        <GameList
-          games={games}
-          isLoading={isLoading}
-          selectedIds={selectedIds}
-          onSelectGame={handleSelectGame}
-          onClickGame={handleClickGame}
-        />
-      )}
 
-      {/* Bottom pagination bar — page navigation only */}
-      {data && (
-        <GamesPagination
-          page={currentPage}
-          perPage={currentPerPage}
-          totalPages={data.pages}
-          totalCount={data.total}
-          onPageChange={handlePageChange}
-          onPerPageChange={handlePerPageChange}
-          showPerPageSelector={false}
-        />
-      )}
+        {/* Games display */}
+        {viewMode === 'grid' ? (
+          <GameGrid
+            games={games}
+            isLoading={isLoading}
+            selectedIds={selectedIds}
+            onSelectGame={handleSelectGame}
+            onClickGame={handleClickGame}
+          />
+        ) : (
+          <GameList
+            games={games}
+            isLoading={isLoading}
+            selectedIds={selectedIds}
+            onSelectGame={handleSelectGame}
+            onClickGame={handleClickGame}
+          />
+        )}
+
+        {/* Bottom pagination bar — page navigation only */}
+        {data && (
+          <GamesPagination
+            page={currentPage}
+            perPage={currentPerPage}
+            totalPages={data.pages}
+            totalCount={data.total}
+            onPageChange={handlePageChange}
+            onPerPageChange={handlePerPageChange}
+            showPerPageSelector={false}
+          />
+        )}
+      </LibraryResults>
     </div>
   );
 }
@@ -444,7 +448,7 @@ function GamesPageContent() {
 function GamesPageLoading() {
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
         <div className="flex items-center gap-4">
           <h1 className="text-2xl font-bold">Game Library</h1>
         </div>

@@ -61,6 +61,9 @@ func registerAchievements(group *echo.Group, service retro.Achievements, queue *
 		if err != nil {
 			return echo.NewHTTPError(503, "RetroAchievements queue unavailable")
 		}
+		if result.Job.Kind != (tasks.AchievementsArgs{}).Kind() {
+			return echo.NewHTTPError(409, "Another retro sync is active")
+		}
 		return c.JSON(202, map[string]string{"job_id": fmt.Sprintf("ra-%d", result.Job.ID)})
 	})
 }

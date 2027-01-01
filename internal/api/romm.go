@@ -76,6 +76,9 @@ func registerRomM(group *echo.Group, service retro.Service, queue *river.Client[
 		if err != nil {
 			return echo.NewHTTPError(503, "RomM queue unavailable")
 		}
+		if result.Job.Kind != (tasks.RomMArgs{}).Kind() {
+			return echo.NewHTTPError(409, "Another retro sync is active")
+		}
 		return c.JSON(202, map[string]string{"job_id": fmt.Sprintf("romm-%d", result.Job.ID)})
 	})
 }

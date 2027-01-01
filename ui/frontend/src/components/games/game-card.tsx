@@ -124,7 +124,10 @@ export function GameCard({
       </div>
 
       <CardContent className="p-3">
-        <h3 className="font-medium truncate" title={game.game?.title ?? 'Unknown Game'}>
+        <h3
+          className="font-medium [overflow-wrap:anywhere]"
+          title={game.game?.title ?? 'Unknown Game'}
+        >
           {game.game?.title ?? 'Unknown Game'}
         </h3>
         <RetroBadges game={game} />
