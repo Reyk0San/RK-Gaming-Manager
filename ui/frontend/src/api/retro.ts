@@ -25,6 +25,7 @@ export interface Title {
   platform: string;
   available: boolean;
   variant_data: {
+    parent_game_id?: number;
     file?: string;
     regions?: string[];
     languages?: string[];
@@ -33,6 +34,7 @@ export interface Title {
   };
   match_state: string | null;
   match_method: string | null;
+  source_igdb?: number | null;
   copy_id: string | null;
   target: string | null;
   game_id: number | null;

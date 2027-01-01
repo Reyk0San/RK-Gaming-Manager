@@ -39,20 +39,23 @@ func reconcile(ctx context.Context, tx bun.Tx, user string) error {
  SELECT a.connection_id,a.ra_id,a.rom_id,a.conflict,a.evidence,
         a.verified_igdb_id, a.rom_igdb_id, p.id AS copy_id, p.game_id,
         rp.ra_id AS console, t.platform_id AS ra_console,
-        count(*) OVER(PARTITION BY a.romm_connection_id,a.rom_id) AS alternatives
+        bool_subset.is_subset,
+        count(*) OVER(PARTITION BY a.romm_connection_id,a.rom_id,bool_subset.is_subset) AS alternatives
  FROM retro_ra_candidates a
  JOIN retro_titles t ON t.connection_id=a.connection_id AND t.external_id=a.ra_id
+ CROSS JOIN LATERAL (SELECT `+subsetSQL+` AS is_subset) bool_subset
  JOIN retro_titles r ON r.connection_id=a.romm_connection_id AND r.external_id=a.rom_id
  JOIN retro_platforms rp ON rp.connection_id=r.connection_id AND rp.external_id=r.platform_id
  LEFT JOIN retro_links l ON l.connection_id=r.connection_id AND l.external_id=r.external_id
  LEFT JOIN retro_copies p ON p.user_id=a.user_id AND p.id=l.user_game_platform_id
    AND p.platform=rp.platform AND p.game_id=a.verified_igdb_id
- WHERE a.user_id=? AND coalesce(l.match_method,'')<>'excluded'
+ WHERE a.user_id=? AND coalesce(l.match_method,'') NOT IN ('excluded','ancillary')
  ), resolved AS (
  SELECT connection_id,ra_id,min(game_id) AS game,min(copy_id) AS target,
  CASE WHEN bool_or(conflict OR alternatives>1 OR (rom_igdb_id IS NOT NULL AND
                 verified_igdb_id IS NOT NULL AND rom_igdb_id<>verified_igdb_id))
             OR count(DISTINCT copy_id)>1 OR count(DISTINCT rom_igdb_id)>1 THEN 'conflict'
+      WHEN bool_or(is_subset) THEN 'pending'
       WHEN count(copy_id)=count(*) AND bool_and(console IS NOT NULL AND console=ra_console)
            AND count(DISTINCT coalesce(rom_igdb_id,verified_igdb_id))=1 THEN 'matched'
       ELSE 'pending' END AS state,
@@ -61,7 +64,8 @@ func reconcile(ctx context.Context, tx bun.Tx, user string) error {
  )
  INSERT INTO retro_links AS previous(connection_id,external_id,igdb_id,user_game_platform_id,match_state,match_method)
  SELECT t.connection_id,t.external_id,CASE WHEN r.state='matched' THEN r.game END,
-        CASE WHEN r.state='matched' THEN r.target END,coalesce(r.state,'pending'),coalesce(r.method,'none')
+        CASE WHEN r.state='matched' THEN r.target END,coalesce(r.state,'pending'),
+        CASE WHEN `+subsetSQL+` THEN 'subset' ELSE coalesce(r.method,'none') END
  FROM retro_connections c JOIN retro_titles t ON t.connection_id=c.id
  LEFT JOIN resolved r ON r.connection_id=c.id AND r.ra_id=t.external_id
  WHERE c.user_id=? AND c.provider='retroachievements'
@@ -111,7 +115,8 @@ func Decide(ctx context.Context, db *bun.DB, user string, d Decision) error {
  LEFT JOIN retro_copies p ON p.user_id=c.user_id AND p.id=?
  WHERE c.user_id=? AND c.provider=? AND t.external_id=?
  AND (? OR (p.id IS NOT NULL AND (
-   (c.provider='romm' AND rp.platform=p.platform) OR
+   (c.provider='romm' AND rp.platform=p.platform AND NOT EXISTS (
+      SELECT 1 FROM retro_links a WHERE a.connection_id=c.id AND a.external_id=t.external_id AND a.match_method='ancillary')) OR
    (c.provider='retroachievements' AND EXISTS(
       SELECT 1 FROM retro_connections m JOIN retro_platforms mp ON mp.connection_id=m.id
       WHERE m.user_id=c.user_id AND m.provider='romm' AND mp.platform=p.platform AND mp.ra_id=t.platform_id
@@ -128,6 +133,12 @@ func Decide(ctx context.Context, db *bun.DB, user string, d Decision) error {
 		state, method := "matched", "manual"
 		if d.Exclude {
 			state, method = "pending", "excluded"
+		}
+		// Invalidate an in-flight plan that may still use this source as evidence.
+		if d.Provider == "romm" {
+			if _, err = tx.NewRaw("UPDATE retro_connections SET revision=revision+1 WHERE id=?", connection).Exec(ctx); err != nil {
+				return err
+			}
 		}
 		_, err = tx.NewRaw(`INSERT INTO retro_links(connection_id,external_id,igdb_id,user_game_platform_id,match_state,match_method,decided_at)
  VALUES(?,?,NULLIF(?,0),NULLIF(?,''),?,?,now())

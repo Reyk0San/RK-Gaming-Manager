@@ -117,6 +117,12 @@ function Match({ user, item }: { user: string; item: Title }) {
           {pager(offset, setOffset, copies.data.length)}
         </>
       )}
+      {provider === 'romm' && (
+        <p className="text-sm text-muted-foreground">
+          Excluding this source keeps the library copy and leaves RomM unchanged. Link it again to
+          restore the association.
+        </p>
+      )}
       <Button
         disabled={saving || item.match_method === 'excluded'}
         variant="secondary"
@@ -128,6 +134,15 @@ function Match({ user, item }: { user: string; item: Title }) {
     </div>
   );
 }
+function associationStatus(item: Title) {
+  if (item.match_method === 'excluded') return 'Excluded';
+  if (item.match_method === 'ancillary') return 'Ancillary file · Not a playable ROM';
+  if (item.match_state === 'conflict') return 'Conflicting identifiers';
+  if (item.match_method === 'igdb_unavailable')
+    return 'IGDB ' + item.source_igdb + ' unavailable · Needs review';
+  return item.copy_id ? 'Matched' : 'Needs review';
+}
+
 function Variant({ item }: { item: Title }) {
   const v = item.variant_data;
   return (
@@ -166,15 +181,17 @@ export function RetroReview({ user, provider }: { user: string; provider: Provid
                 {item.title} · #{item.external_id}
               </strong>
               <p>
-                {item.platform} ·{' '}
-                {item.match_method === 'excluded'
-                  ? 'Excluded'
-                  : item.match_state === 'conflict'
-                    ? 'Conflicting identifiers'
-                    : item.copy_id
-                      ? 'Matched'
-                      : 'Needs review'}
+                {item.platform} · {associationStatus(item)}
               </p>
+              {item.provider === 'retroachievements' &&
+                (item.match_method === 'subset' || !!item.variant_data.parent_game_id) && (
+                  <p>
+                    Subset
+                    {item.variant_data.parent_game_id
+                      ? ' · Parent #' + item.variant_data.parent_game_id
+                      : ''}
+                  </p>
+                )}
               <Variant item={item} />
               {item.copy_id && (
                 <p>
@@ -187,16 +204,20 @@ export function RetroReview({ user, provider }: { user: string; provider: Provid
                   Activity only · {item.earned}/{item.total} achievements
                 </p>
               )}
-              <Button
-                variant="outline"
-                aria-expanded={editing === item.external_id}
-                onClick={() =>
-                  setEditing(editing === item.external_id ? undefined : item.external_id)
-                }
-              >
-                Review association
-              </Button>
-              {editing === item.external_id && <Match user={user} item={item} />}
+              {item.match_method !== 'ancillary' && (
+                <Button
+                  variant="outline"
+                  aria-expanded={editing === item.external_id}
+                  onClick={() =>
+                    setEditing(editing === item.external_id ? undefined : item.external_id)
+                  }
+                >
+                  Review association
+                </Button>
+              )}
+              {item.match_method !== 'ancillary' && editing === item.external_id && (
+                <Match user={user} item={item} />
+              )}
             </div>
           ))}
           {pager(offset, setOffset, query.data.length)}

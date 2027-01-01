@@ -144,6 +144,10 @@ func link(ctx context.Context, tx bun.Tx, c connection, r romm.ROM, m match) err
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if m.Method == "ancillary" {
+		// Retire legacy automatic links, keeping the raw file and observations.
+		oldCopy, oldGame = "", 0
+	}
 	if oldGame > 0 && oldGame != m.Game {
 		m.State = "conflict"
 	}

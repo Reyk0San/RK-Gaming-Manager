@@ -101,6 +101,59 @@ it('groups variants and shows a measured zero only once', async () => {
   screen.getByText('JP');
   screen.getByText('0 s · RomM measured');
 });
+it('explains unavailable IGDB references and keeps sidecars out of playable choices', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue([
+    {
+      ...title,
+      provider: 'romm',
+      copy_id: null,
+      match_method: 'ancillary',
+      variant_data: { file: 'Adventure.sav' },
+    },
+    {
+      ...title,
+      provider: 'romm',
+      copy_id: null,
+      external_id: 837,
+      match_method: 'igdb_unavailable',
+      source_igdb: 8377,
+    },
+  ]);
+  render(<RetroReview user="one" provider="romm" />);
+  await screen.findByText(/Ancillary file/);
+  screen.getByText(/IGDB 8377 unavailable/);
+  expect(screen.getAllByText('Review association')).toHaveLength(1);
+});
+
+it('keeps a subset separate from its parent', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue([
+    { ...title, copy_id: null, match_method: 'subset', variant_data: { parent_game_id: 42 } },
+  ]);
+  render(<RetroReview user="one" provider={provider} />);
+  await screen.findByText(/Subset.*#42/);
+});
+
+it('excludes just the selected PS5 source locally', async () => {
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce([
+      { ...title, provider: 'romm', platform: 'playstation-5', storefront: 'physical' },
+    ])
+    .mockResolvedValue([]);
+  const post = vi.spyOn(api, 'post').mockResolvedValue(undefined);
+  render(<RetroReview user="one" provider="romm" />);
+  fireEvent.click(await screen.findByText('Review association'));
+  screen.getByText(/keeps the library copy/);
+  fireEvent.click(screen.getByText('Exclude link'));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/sync/romm/association', {
+      provider: 'romm',
+      external_id: 7,
+      exclude: true,
+    }),
+  );
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
 it('corrects a conflict with an existing library copy', async () => {
   vi.spyOn(api, 'get')
     .mockResolvedValueOnce([{ ...title, copy_id: null, match_state: 'conflict' }])

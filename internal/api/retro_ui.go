@@ -64,7 +64,7 @@ func registerRetroUI(group *echo.Group, s retro.Service) {
  ORDER BY greatest(a.earned_at,a.hardcore_at) DESC NULLS LAST,a.achievement_id LIMIT 26 OFFSET ?`, user, c.QueryParam("id"), offset)
 		case "titles":
 			query := `SELECT c.provider,t.external_id,t.title,t.available,t.variant_data,coalesce(rp.platform,rp.slug) platform,
- l.match_state,l.match_method,p.id copy_id,g.title target,p.storefront,p.game_id,
+ l.match_state,l.match_method,t.igdb_id source_igdb,p.id copy_id,g.title target,p.storefront,p.game_id,
  s.total,s.earned,s.hardcore,s.softcore_only,s.award,s.award_at,s.last_unlock,s.fetched_at,
  greatest(s.last_played,(SELECT max(e.ended_at) FROM retro_events e WHERE e.connection_id=c.id AND e.external_rom_id=t.external_id),
  (SELECT (o.value#>>'{}')::timestamptz FROM retro_observations o WHERE o.connection_id=c.id AND o.external_id=t.external_id AND o.metric='last_played' AND o.superseded_at IS NULL)) last_played,

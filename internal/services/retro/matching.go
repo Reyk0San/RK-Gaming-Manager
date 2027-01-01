@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path"
 	"slices"
 	"strings"
 
@@ -25,10 +26,20 @@ type plan struct {
 var systems = map[string]int{
 	"nes": 18, "snes": 19, "gb": 33, "gbc": 22, "gba": 24, "n64": 4, "ngc": 21, "nds": 20, "n3ds": 37,
 	"wii": 5, "wiiu": 41, "switch": 130, "genesis": 29, "megadrive": 29, "dc": 23, "ps": 7, "ps2": 8,
+	"sms": 64, "gamegear": 35, "saturn": 32, "sega32": 30, "segacd": 78, "sfam": 58,
+	"neo-geo-pocket": 119, "neo-geo-pocket-color": 120, "neogeoaes": 80,
+	"genesis-slash-megadrive": 29, "ns2": 508, "switch-2": 508, "3ds": 37,
+	"psx": 7, "ps3": 9, "ps4": 48, "ps5": 167, "psp": 38, "psvita": 46,
+	"xbox": 11, "xbox360": 12, "xboxone": 49, "series-x-s": 169,
 }
 
 func platformID(p romm.Platform) int {
-	fallback := systems[p.Slug]
+	slug := strings.ToLower(strings.TrimSpace(p.Slug))
+	switch slug {
+	case "firmware", "roms", "emulation":
+		return 0
+	}
+	fallback := systems[slug]
 	if p.IGDB <= 0 {
 		return fallback
 	}
@@ -37,6 +48,21 @@ func platformID(p romm.Platform) int {
 	}
 	return p.IGDB
 }
+
+// Only known sidecars are withheld. A directory, a disc image or an unknown
+// suffix is not evidence that a title is unplayable.
+func ancillary(file string) bool {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(file))) {
+	case ".sav", ".srm", ".rtc", ".state", ".ss0", ".ips", ".bps", ".ups":
+		return true
+	}
+	return false
+}
+
+// A provider parent is authoritative. A labelled subset without parent
+// metadata is also held for review, never used to infer a positive identity.
+const subsetSQL = `(coalesce(t.variant_data->>'parent_game_id','') ~ '^[1-9][0-9]*$'
+ OR t.title ~* '\[subset([[:space:]]|[-:])')`
 
 func (s Service) game(ctx context.Context, id int) (*igdb.GameMetadata, error) {
 	var title, encoded string
@@ -74,7 +100,7 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 	for _, v := range snap.Platforms {
 		id := platformID(v)
 		ids[v.ID] = id
-		if names := systemsByID[id]; len(names) == 1 {
+		if names := systemsByID[id]; id > 0 && len(names) == 1 {
 			p.Platforms[v.ID] = names[0]
 		}
 	}
@@ -90,6 +116,22 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 	}
 	if !physicalFound {
 		return p, romm.ErrPartial
+	}
+	// Do not let a local correction supply automatic evidence for a sibling.
+	var decisions, subsets []int
+	if err := s.DB.NewRaw("SELECT external_id FROM retro_links WHERE connection_id=? AND decided_at IS NOT NULL", c.ID).Scan(ctx, &decisions); err != nil {
+		return p, err
+	}
+	if err := s.DB.NewRaw(`SELECT t.external_id FROM retro_titles t JOIN retro_connections c ON c.id=t.connection_id
+ WHERE c.user_id=? AND c.provider='retroachievements' AND `+subsetSQL, c.UserID).Scan(ctx, &subsets); err != nil {
+		return p, err
+	}
+	held, subsetIDs := map[int]bool{}, map[int]bool{}
+	for _, id := range decisions {
+		held[id] = true
+	}
+	for _, id := range subsets {
+		subsetIDs[id] = true
 	}
 
 	// RA aliases are scoped to a system and this snapshot. Only verified IGDB
@@ -108,7 +150,14 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 		if physical[r.ID] {
 			m.Store = "physical"
 		}
-		if r.RA > 0 && r.Hash != "" {
+		if ancillary(r.File) {
+			m.Method = "ancillary"
+		}
+		if m.Method == "ancillary" || held[r.ID] {
+			p.Matches[r.ID] = m
+			continue
+		}
+		if r.RA > 0 && !subsetIDs[r.RA] && r.Hash != "" {
 			record(hashes, fingerprint{system, strings.ToLower(r.Hash)}, r.RA)
 		}
 		if m.Platform != "" && r.IGDB > 0 {
@@ -121,12 +170,14 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 				}
 				games[r.IGDB] = g
 			}
-			if g != nil {
+			if g == nil {
+				m.Method = "igdb_unavailable"
+			} else {
 				if g.IgdbID != r.IGDB || !slices.Contains(g.PlatformIDs, system) {
 					m.State = "conflict"
 				} else {
 					m.Game, m.Title, m.Method, m.State = r.IGDB, g.Title, "igdb", "matched"
-					if r.RA > 0 {
+					if r.RA > 0 && !subsetIDs[r.RA] {
 						record(byRA, alias{system, r.RA}, m.Game)
 					}
 				}
@@ -141,6 +192,9 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 	boxed := map[edition]bool{}
 	for _, r := range snap.ROMs {
 		m := p.Matches[r.ID]
+		if m.Method == "ancillary" || held[r.ID] {
+			continue
+		}
 		system := ids[r.Platform]
 		ra := r.RA
 		linked := hashes[fingerprint{system, strings.ToLower(r.Hash)}]
