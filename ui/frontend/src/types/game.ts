@@ -74,6 +74,7 @@ export interface Game {
 }
 
 interface PlatformPlaytime {
+  retro?: boolean;
   manual_hours: number | null;
   observed_hours: number | null;
   observed_at: string | null;
@@ -127,6 +128,8 @@ export interface Tag {
 }
 
 export interface UserGame {
+  user_id?: string;
+  retro_sources?: ('romm' | 'retroachievements')[];
   id: UserGameId;
   game: Game;
   personal_rating?: number | null;

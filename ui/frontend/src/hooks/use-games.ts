@@ -30,6 +30,11 @@ export function useUserGames(params?: GetUserGamesParams) {
   return useQuery<UserGamesListResponse, Error>({
     queryKey: gameKeys.list(params),
     queryFn: () => gamesApi.getUserGames(params),
+    refetchInterval: (q) =>
+      q.state.status === 'error' &&
+      (q.state.error instanceof TypeError || q.state.error?.name === 'TimeoutError')
+        ? 8000
+        : false,
   });
 }
 

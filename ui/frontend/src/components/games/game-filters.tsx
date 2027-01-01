@@ -81,6 +81,8 @@ export function GameFilters({
   ].sort((a, b) => a.label.localeCompare(b.label));
 
   const storefrontOptions: MultiSelectOption[] = [
+    { value: 'source:romm', label: 'Source · RomM' },
+    { value: 'source:retroachievements', label: 'Source · RetroAchievements' },
     ...(storefronts?.map((s) => ({
       value: s.name,
       label: s.display_name,
@@ -301,7 +303,7 @@ export function GameFilters({
 
       {/* Secondary Filters row - expandable */}
       {showMoreFilters && (
-        <div className="flex flex-wrap gap-4 items-center pl-[4.5rem] border-l-2 border-muted ml-[1.75rem]">
+        <div className="flex flex-wrap gap-4 items-center sm:pl-[4.5rem] sm:border-l-2 border-muted sm:ml-[1.75rem]">
           {/* Storefront filter (multi-select) */}
           <MultiSelectFilter
             label="Storefronts"

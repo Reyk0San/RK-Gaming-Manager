@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { createFileRoute, Outlet } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { RouteGuard } from '@/components/route-guard';
@@ -26,15 +26,49 @@ function useInvalidateGamesOnImportComplete() {
 
 export function AuthenticatedLayout() {
   useInvalidateGamesOnImportComplete();
-  const { data: health } = useHealthStatus();
+  const { data: health, isError, refetch, isFetching } = useHealthStatus(true);
+  const client = useQueryClient();
+  const failed = useRef(false);
+  useEffect(() => {
+    if (failed.current && !isError && health) {
+      void client.refetchQueries(
+        {
+          type: 'active',
+          predicate: (q) =>
+            q.queryKey[0] !== 'health' &&
+            (q.state.status === 'error' ||
+              q.queryKey[0] === 'userGames' ||
+              q.queryKey[0] === 'retro'),
+        },
+        { cancelRefetch: false },
+      );
+    }
+    failed.current = isError;
+  }, [client, isError, health]);
 
   return (
     <RouteGuard>
       <ThemeSync />
-      <div className="flex h-screen flex-col md:flex-row">
+      <div className="flex h-dvh flex-col md:flex-row">
         <MobileNav />
         <Sidebar />
         <div className="flex-1 flex flex-col md:ml-64 min-h-0 min-w-0">
+          {isError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 bg-muted px-4 py-2 text-sm"
+            >
+              Server unavailable. Displayed data may be outdated.
+              <button
+                type="button"
+                className="min-h-11 underline"
+                disabled={isFetching}
+                onClick={() => void refetch()}
+              >
+                Retry connection
+              </button>
+            </div>
+          )}
           {health?.igdb_status === 'not_configured' && (
             <div
               role="alert"

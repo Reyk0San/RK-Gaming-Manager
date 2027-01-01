@@ -1,3 +1,4 @@
+import { CoverImage } from '@/components/games/cover-image';
 import {
   Table,
   TableBody,
@@ -7,6 +8,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
+import { RetroBadges } from './retro-badges';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PlatformIconList } from '@/components/ui/platform-icon';
@@ -39,18 +41,11 @@ function GameCover({ game, className }: { game: UserGame; className?: string }) 
   const coverUrl = getCoverUrl(game);
   return (
     <div className={cn('relative bg-muted rounded overflow-hidden', className)}>
-      {coverUrl ? (
-        <img
-          src={coverUrl}
-          alt={game.game?.title ?? 'Game cover'}
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          loading="lazy"
-        />
-      ) : (
+      <CoverImage src={coverUrl} alt={game.game?.title ?? 'Game cover'}>
         <div className="w-full h-full flex items-center justify-center text-muted-foreground text-xs">
           N/A
         </div>
-      )}
+      </CoverImage>
     </div>
   );
 }
@@ -168,8 +163,11 @@ function GameCard({
       )}
       <GameCover game={game} className="h-16 w-12 shrink-0" />
       <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="flex items-center gap-2">
-          <span className="font-medium truncate">{game.game?.title ?? 'Unknown Game'}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium [overflow-wrap:anywhere]">
+            {game.game?.title ?? 'Unknown Game'}
+          </span>
+          <RetroBadges game={game} />
           {game.is_loved && <span className="text-red-500 text-sm">&#9829;</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -242,6 +240,7 @@ function GameTable({ games, isLoading, selectedIds, onSelectGame, onClickGame }:
                     <span className="font-medium truncate max-w-xs">
                       {game.game?.title ?? 'Unknown Game'}
                     </span>
+                    <RetroBadges game={game} />
                     {game.is_loved && <span className="text-red-500 text-sm">&#9829;</span>}
                   </div>
                 </TableCell>

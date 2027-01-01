@@ -16,3 +16,10 @@ createRoot(document.getElementById('root')!).render(
     <RouterProvider router={router} />
   </StrictMode>,
 );
+
+// Network-only navigation fallback. Never cache authenticated pages or API responses.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  void navigator.serviceWorker
+    .register('/recovery.js')
+    .catch(() => console.warn('Offline startup recovery unavailable'));
+}

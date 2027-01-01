@@ -1,3 +1,4 @@
+import { LibraryResults } from '@/components/games/library-results';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { Suspense } from 'react';
 import { useUserGames } from '@/hooks';
@@ -13,7 +14,8 @@ export const Route = createFileRoute('/_authenticated/wishlist')({
 
 function WishlistPageContent() {
   const navigate = useNavigate();
-  const { data, isLoading } = useUserGames({ wishlist: true });
+  const query = useUserGames({ wishlist: true });
+  const { data, isLoading } = query;
   const games = data?.items ?? [];
 
   const handleClickGame = (game: UserGame) => {
@@ -23,7 +25,7 @@ function WishlistPageContent() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
         <div className="flex items-center gap-4">
           <h1 className="text-2xl font-bold">Wishlist</h1>
           {data && (
@@ -37,25 +39,27 @@ function WishlistPageContent() {
         </Button>
       </div>
 
-      {!isLoading && games.length === 0 ? (
-        <div className="text-center py-12 text-muted-foreground">
-          <p className="mb-2">Your wishlist is empty.</p>
-          <p className="text-sm">
-            Add games you want from the{' '}
-            <Link to="/games/add" className="underline underline-offset-4">
-              Add Game page
-            </Link>
-            .
-          </p>
-        </div>
-      ) : (
-        <GameGrid
-          games={games}
-          isLoading={isLoading}
-          onClickGame={handleClickGame}
-          hideWishlistBadge
-        />
-      )}
+      <LibraryResults query={query}>
+        {!isLoading && games.length === 0 ? (
+          <div className="text-center py-12 text-muted-foreground">
+            <p className="mb-2">Your wishlist is empty.</p>
+            <p className="text-sm">
+              Add games you want from the{' '}
+              <Link to="/games/add" className="underline underline-offset-4">
+                Add Game page
+              </Link>
+              .
+            </p>
+          </div>
+        ) : (
+          <GameGrid
+            games={games}
+            isLoading={isLoading}
+            onClickGame={handleClickGame}
+            hideWishlistBadge
+          />
+        )}
+      </LibraryResults>
     </div>
   );
 }
@@ -63,7 +67,7 @@ function WishlistPageContent() {
 function WishlistPageLoading() {
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
         <h1 className="text-2xl font-bold">Wishlist</h1>
         <Button asChild>
           <Link to="/games/add">Add Game</Link>

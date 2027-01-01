@@ -1,3 +1,4 @@
+import { RetroSettings } from '@/components/sync/retro-settings';
 import { NintendoCard } from '@/components/sync/nintendo/card';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import {
@@ -174,6 +175,7 @@ function SyncPage() {
       <div className="mb-6 grid grid-cols-1 items-start gap-4 md:grid-cols-2 lg:grid-cols-3">
         {user && <XboxConnectionCard key={user.id} userId={user.id} />}
         <NintendoCard />
+        {user && <RetroSettings key={'retro' + user.id} user={user.id} />}
         {!isLoading &&
           !error &&
           allStorefrontConfigs.map((config: SyncConfig) => (
