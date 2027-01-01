@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -16,6 +17,7 @@ import (
 // immediate, fire-and-forget IGDB metadata fetch for a single newly added game.
 type MetadataFetchArgs struct {
 	GameID int32 `json:"game_id"`
+	Retro  bool  `json:"retro,omitempty"`
 }
 
 func (MetadataFetchArgs) Kind() string { return "metadata_fetch" }
@@ -55,7 +57,20 @@ func (w *MetadataFetchWorker) Work(ctx context.Context, job *river.Job[MetadataF
 		return nil
 	}
 
-	if err := fetchAndStoreMetadata(ctx, w.DB, w.IGDBClient, w.StoragePath, gameID); err != nil {
+	var err error
+	if job.Args.Retro {
+		err = w.fillRetro(ctx, gameID)
+		if errors.Is(err, igdbsvc.ErrGameNotFound) {
+			slog.InfoContext(ctx, "retro metadata unavailable from IGDB", "game_id", gameID)
+			return nil
+		}
+	} else {
+		err = fetchAndStoreMetadata(ctx, w.DB, w.IGDBClient, w.StoragePath, gameID)
+	}
+	if err != nil {
+		if job.Args.Retro {
+			return fmt.Errorf("retro metadata game %d: %w", gameID, err)
+		}
 		// Exhausted retries: log at error and stop (return nil). The periodic
 		// bulk refresh will still pick the game up eventually.
 		if job.Attempt >= job.MaxAttempts {

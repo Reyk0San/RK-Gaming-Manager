@@ -26,6 +26,7 @@ export interface Title {
   available: boolean;
   variant_data: {
     parent_game_id?: number;
+    image_icon?: string;
     file?: string;
     regions?: string[];
     languages?: string[];
@@ -61,6 +62,7 @@ export interface Copy {
 }
 export interface Unlock {
   achievement_id: number;
+  badge?: string | null;
   title: string;
   description: string;
   points: number;

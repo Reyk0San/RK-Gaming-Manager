@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@/test/test-utils';
+import { render, screen, fireEvent } from '@/test/test-utils';
 import userEvent from '@testing-library/user-event';
 import { GameCard } from './game-card';
 import { PlayStatus, OwnershipStatus } from '@/types';
@@ -97,6 +97,22 @@ describe('GameCard', () => {
       const img = screen.getByRole('img', { name: 'Test Game' });
       expect(img).toBeInTheDocument();
       expect(img).toHaveAttribute('src', 'http://localhost:8000/covers/test.jpg');
+    });
+
+    it('falls back after an image error and retries a changed URL', () => {
+      const game = createMockGame();
+      const { rerender } = render(<GameCard game={game} />);
+      fireEvent.error(screen.getByRole('img', { name: 'Test Game' }));
+      expect(screen.getByText('No Cover')).toBeInTheDocument();
+      rerender(
+        <GameCard
+          game={{ ...game, game: { ...game.game, cover_art_url: '/static/cover_art/co123.jpg' } }}
+        />,
+      );
+      expect(screen.getByRole('img', { name: 'Test Game' })).toHaveAttribute(
+        'src',
+        'http://localhost:8000/static/cover_art/co123.jpg',
+      );
     });
 
     it('renders absolute cover URL without prepending staticUrl', () => {

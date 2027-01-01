@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -69,11 +70,11 @@ func (f *raFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 			extra = `,"UserTotalPlaytime":null,"HighestAwardKind":"beaten-hardcore","HighestAwardDate":"2026-02-05T05:00:00+01:00"`
 			upgrade = `,"DateEarnedHardcore":"2026-02-05 04:00:00"`
 		}
-		body = fmt.Sprintf(`{"ID":7,"Title":"Game","ConsoleID":3,"ConsoleName":"SNES","NumAchievements":3,"NumAwardedToUser":2,"NumAwardedToUserHardcore":%d,
+		body = fmt.Sprintf(`{"ID":7,"Title":"Game","ImageIcon":"/Images/068578.png","ConsoleID":3,"ConsoleName":"SNES","NumAchievements":3,"NumAwardedToUser":2,"NumAwardedToUserHardcore":%d,
  "UserCompletion":"66.67%%","UserCompletionHardcore":"%s"%s,"Achievements":{
- "101":{"ID":101,"Title":"First","Points":10,"DateEarned":"2025-01-02 00:01:02"%s},
- "102":{"ID":102,"Title":"Second","Points":15,"DateEarned":"2026-01-03 11:00:00","DateEarnedHardcore":"2026-01-03 11:00:00"},
- "103":{"ID":103,"Title":"Locked","Points":5}}}`, f.hardCount(), map[int]string{1: "33.33%", 2: "66.67%"}[f.hardCount()], extra, upgrade)
+ "101":{"ID":101,"Title":"First","BadgeName":"001234","Points":10,"DateEarned":"2025-01-02 00:01:02"%s},
+ "102":{"ID":102,"Title":"Second","BadgeName":"001235","Points":15,"DateEarned":"2026-01-03 11:00:00","DateEarnedHardcore":"2026-01-03 11:00:00"},
+ "103":{"ID":103,"Title":"Locked","BadgeName":"001236","Points":5}}}`, f.hardCount(), map[int]string{1: "33.33%", 2: "66.67%"}[f.hardCount()], extra, upgrade)
 		if f.broken {
 			body = `{"ID":7}`
 		}
@@ -150,6 +151,14 @@ func TestRetroAchievementsSync(t *testing.T) {
 		t.Fatal("repeated details", fixture.details)
 	}
 	count(2, "retro_titles")
+	count(1, "retro_titles WHERE external_id=7 AND variant_data->>'image_icon'='/Images/068578.png'")
+	const badges = "/api/sync/romm/overview?view=achievements&id=7"
+	if r := getAuth(t, app, badges, session); r.Code != 200 || !strings.Contains(r.Body.String(), "001234") || !strings.Contains(r.Body.String(), "001236") {
+		t.Fatalf("missing badge references: %d %s", r.Code, r.Body.String())
+	}
+	if r := getAuth(t, app, badges, second); r.Code != 200 || strings.TrimSpace(r.Body.String()) != "[]" {
+		t.Fatal("badges visible to another user", r.Code)
+	}
 	count(1, "retro_titles WHERE external_id=8 AND variant_data->>'parent_game_id'='7'")
 	count(1, "retro_ra_progress WHERE external_id=8 AND playtime_seconds IS NULL AND total=0")
 	count(1, "retro_connections WHERE hardcore_points=190 AND softcore_points=31 AND last_success_at IS NOT NULL")
@@ -202,6 +211,33 @@ func TestRetroAchievementsSync(t *testing.T) {
 	}
 	count(0, "retro_ra_candidates WHERE user_id=?", other)
 	count(6, "retro_achievements")
+	// Stress the 25+1 pagination with archived badge references.
+	exec(`INSERT INTO retro_achievements(connection_id,external_id,achievement_id,title,description,badge,points)
+ SELECT c.id,7,n,'Badge','',n::text,1 FROM retro_connections c CROSS JOIN generate_series(10000,12539) n
+ WHERE c.user_id=? AND c.provider='retroachievements'`, user)
+	seen := map[int]bool{}
+	for offset := 0; offset < 2543; offset += 25 {
+		r := getAuth(t, app, fmt.Sprintf("%s&offset=%d", badges, offset), session)
+		var rows []struct {
+			ID    int    `json:"achievement_id"`
+			Badge string `json:"badge"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &rows); err != nil || len(rows) != min(26, 2543-offset) {
+			t.Fatalf("offset %d: %v count %d", offset, err, len(rows))
+		}
+		for _, row := range rows[:min(25, len(rows))] {
+			if row.Badge == "" || row.ID >= 10000 && row.Badge != fmt.Sprint(row.ID) {
+				t.Fatal("lost badge", row.ID)
+			}
+			seen[row.ID] = true
+		}
+	}
+	if len(seen) != 2543 {
+		t.Fatal("incomplete badge pagination", len(seen))
+	}
+	if r := getAuth(t, app, badges+"&offset=25", second); r.Code != 200 || strings.TrimSpace(r.Body.String()) != "[]" {
+		t.Fatal("cross-account badge page")
+	}
 	count(0, "user_games")
 	count(0, "progress_observations")
 }

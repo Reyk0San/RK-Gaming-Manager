@@ -34,7 +34,8 @@ func retroInsertOpts() river.InsertOpts {
 
 type RomMWorker struct {
 	river.WorkerDefaults[RomMArgs]
-	Service retro.Service
+	Service         retro.Service
+	EnqueueMetadata func(context.Context, MetadataFetchArgs) error
 }
 
 func (*RomMWorker) Timeout(*river.Job[RomMArgs]) time.Duration { return 30 * time.Minute }
@@ -47,6 +48,9 @@ func (w *RomMWorker) Work(ctx context.Context, job *river.Job[RomMArgs]) error {
 		return errors.New("RomM job unavailable")
 	}
 	err = w.Service.Sync(ctx, user)
+	if err == nil && w.EnqueueMetadata != nil && w.Service.Catalog != nil && w.Service.Catalog.Configured() {
+		err = w.queueMissing(ctx, user)
+	}
 	status := "completed"
 	message := ""
 	var code romm.HTTPError

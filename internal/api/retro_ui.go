@@ -58,7 +58,7 @@ func registerRetroUI(group *echo.Group, s retro.Service) {
  WHERE m.user_id=c.user_id AND m.provider='romm' AND mp.platform=p.platform AND mp.ra_id=t.platform_id)))
  ORDER BY g.title,p.id LIMIT 26 OFFSET ?`, c.QueryParam("provider"), c.QueryParam("id"), user, c.QueryParam("search"), offset)
 		case "achievements":
-			return send(`SELECT a.achievement_id,a.title,a.description,a.points,a.earned_at,a.hardcore_at
+			return send(`SELECT a.achievement_id,a.title,a.description,a.badge,a.points,a.earned_at,a.hardcore_at
  FROM retro_connections c JOIN retro_achievements a ON a.connection_id=c.id
  WHERE c.user_id=? AND c.provider='retroachievements' AND a.external_id=? AND a.active
  ORDER BY greatest(a.earned_at,a.hardcore_at) DESC NULLS LAST,a.achievement_id LIMIT 26 OFFSET ?`, user, c.QueryParam("id"), offset)

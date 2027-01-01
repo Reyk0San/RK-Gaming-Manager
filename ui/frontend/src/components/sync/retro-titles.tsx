@@ -228,6 +228,25 @@ export function RetroReview({ user, provider }: { user: string; provider: Provid
 }
 
 type Format = (value: string) => string;
+const media = 'https://media.retroachievements.org';
+
+function GameIcon({ path }: { path?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!path || failed || !/^\/Images\/\d{1,12}\.png$/.test(path)) return null;
+  return (
+    <img
+      src={media + path}
+      width={32}
+      height={32}
+      alt=""
+      className="size-8 shrink-0 rounded object-contain"
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function Unlocks({ user, id, format }: { user: string; id: number; format: Format }) {
   const [offset, setOffset] = useState(0);
   const query = useRetro<Unlock>(user, 'achievements', { id, offset });
@@ -238,6 +257,11 @@ function Unlocks({ user, id, format }: { user: string; id: number; format: Forma
       {!query.data.length && <p>No achievement details available.</p>}
       <ul className="grid gap-3 lg:grid-cols-2">
         {query.data.slice(0, 25).map((a) => {
+          const unlocked = !!(a.earned_at || a.hardcore_at);
+          const iconUrl =
+            a.badge && /^\d{1,12}$/.test(a.badge)
+              ? media + '/Badge/' + a.badge + (unlocked ? '.png' : '_lock.png')
+              : undefined;
           const soft =
             a.earned_at && (!a.hardcore_at || Date.parse(a.earned_at) < Date.parse(a.hardcore_at));
           const modes = [
@@ -254,7 +278,8 @@ function Unlocks({ user, id, format }: { user: string; id: number; format: Forma
                 id: String(a.achievement_id),
                 title: a.title,
                 description: a.description,
-                unlocked: !!(a.earned_at || a.hardcore_at),
+                unlocked,
+                iconUrl,
                 group: modes.filter(Boolean).join(' · '),
               }}
             />
@@ -270,7 +295,12 @@ function Progress({ item, user, format }: { item: Title; user: string; format: F
   if (item.total == null || item.earned == null) return null;
   return (
     <div className="space-y-3">
-      <h4 className="font-semibold">RetroAchievements · {item.title}</h4>
+      <div className="flex items-center gap-2">
+        <GameIcon key={item.variant_data.image_icon} path={item.variant_data.image_icon} />
+        <h4 className="min-w-0 font-semibold [overflow-wrap:anywhere]">
+          RetroAchievements · {item.title}
+        </h4>
+      </div>
       <AchievementSummary
         unlocked={item.earned}
         total={item.total}

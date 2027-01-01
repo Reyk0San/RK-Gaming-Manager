@@ -280,7 +280,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	river.AddWorker(workers, &tasks.XboxWorker{Backend: xboxBackend})
 	river.AddWorker(workers, &tasks.XboxAuthorizationWorker{Backend: xboxBackend})
 	river.AddWorker(workers, dispatchSyncWorker)
-	river.AddWorker(workers, &tasks.RomMWorker{Service: retro.Service{DB: db, Cipher: encrypter, Base: cfg.RomMURL, Catalog: igdbClient}})
+	rommWorker := &tasks.RomMWorker{Service: retro.Service{DB: db, Cipher: encrypter, Base: cfg.RomMURL, Catalog: igdbClient}}
+	river.AddWorker(workers, rommWorker)
 	river.AddWorker(workers, &tasks.AchievementsWorker{Service: retro.NewAchievements(db, encrypter, version)})
 	river.AddWorker(workers, igdbMatchWorker)
 	river.AddWorker(workers, userGameWorker)
@@ -343,6 +344,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	notify.SetRiverClient(riverClient)
 
 	// Wire River client into workers that submit sub-jobs.
+	rommWorker.EnqueueMetadata = func(ctx context.Context, args tasks.MetadataFetchArgs) error {
+		_, err := riverClient.Insert(ctx, args, nil)
+		return err
+	}
 	dispatchSyncWorker.RiverClient = riverClient
 	metaDispatchWorker.RiverClient = riverClient
 	storeLinkDispatchWorker.RiverClient = riverClient

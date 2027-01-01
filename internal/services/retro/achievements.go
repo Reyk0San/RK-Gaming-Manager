@@ -194,9 +194,9 @@ func saveGame(ctx context.Context, tx bun.Tx, id string, g ra.Game, summary ra.S
 		return err
 	}
 	if _, err := tx.NewRaw(`INSERT INTO retro_titles(connection_id,external_id,platform_id,title,ra_id,variant_data)
- VALUES(?,?,?,?,?,jsonb_strip_nulls(jsonb_build_object('parent_game_id',?::bigint)))
+ VALUES(?,?,?,?,?,jsonb_strip_nulls(jsonb_build_object('parent_game_id',?::bigint,'image_icon',NULLIF(?::text,''))))
  ON CONFLICT(connection_id,external_id) DO UPDATE SET title=EXCLUDED.title,platform_id=EXCLUDED.platform_id,
- variant_data=retro_titles.variant_data || EXCLUDED.variant_data,last_seen_at=now()`, id, g.ID, g.ConsoleID, g.Title, g.ID, g.ParentGameID).Exec(ctx); err != nil {
+ variant_data=retro_titles.variant_data || EXCLUDED.variant_data,last_seen_at=now()`, id, g.ID, g.ConsoleID, g.Title, g.ID, g.ParentGameID, g.ImageIcon).Exec(ctx); err != nil {
 		return err
 	}
 	if g.HighestAwardKind == nil {
@@ -224,7 +224,7 @@ func saveGame(ctx context.Context, tx bun.Tx, id string, g ra.Game, summary ra.S
 	for _, a := range g.Achievements {
 		if _, err = tx.NewRaw(`INSERT INTO retro_achievements AS old(connection_id,external_id,achievement_id,title,description,badge,points,earned_at,hardcore_at)
  VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(connection_id,external_id,achievement_id) DO UPDATE SET
- title=EXCLUDED.title,description=EXCLUDED.description,badge=EXCLUDED.badge,points=EXCLUDED.points,
+ title=EXCLUDED.title,description=EXCLUDED.description,badge=COALESCE(NULLIF(EXCLUDED.badge,''),old.badge),points=EXCLUDED.points,
  earned_at=LEAST(EXCLUDED.earned_at,old.earned_at),hardcore_at=COALESCE(EXCLUDED.hardcore_at,old.hardcore_at),active=true`,
 			id, g.ID, a.ID, a.Title, a.Description, a.BadgeName, a.Points, instant(a.DateEarned), instant(a.DateEarnedHardcore)).Exec(ctx); err != nil {
 			return err

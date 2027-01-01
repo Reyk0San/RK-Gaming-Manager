@@ -2,10 +2,15 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -87,6 +92,11 @@ func TestRomMImport(t *testing.T) {
 			return
 		}
 		requests.Add(1)
+		query, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(query), "id = 85001;") {
+			fmt.Fprint(w, `[{"id":85001,"name":"Original","summary":"Provider","first_release_date":946684800,"cover":{"image_id":"co123"},"genres":[{"name":"Platform"}],"involved_companies":[{"developer":true,"company":{"name":"Dev"}},{"publisher":true,"company":{"name":"Pub"}}],"platforms":[{"id":19,"name":"SNES"}]}]`)
+			return
+		}
 		fmt.Fprint(w, `[{"id":85002,"name":"B","platforms":[{"id":24,"name":"Game Boy Advance"}]}]`)
 	}))
 	defer catalog.Close()
@@ -94,7 +104,8 @@ func TestRomMImport(t *testing.T) {
 	client := igdb.NewClientWithTokenURL(cfg, catalog.URL+"/oauth2/token", ratelimit.NewLocal(100, 100))
 	client.SetAPIURLForTest(catalog.URL)
 	svc := retro.Service{DB: testDB, Base: srv.URL, Cipher: testEncrypter, Catalog: client}
-	worker := tasks.RomMWorker{Service: svc}
+	var queue []tasks.MetadataFetchArgs
+	worker := tasks.RomMWorker{Service: svc, EnqueueMetadata: func(_ context.Context, a tasks.MetadataFetchArgs) error { queue = append(queue, a); return nil }}
 	job := &river.Job[tasks.RomMArgs]{JobRow: &rivertype.JobRow{ID: 82001}, Args: tasks.RomMArgs{UserID: user}}
 	if err := worker.Work(ctx, job); err != nil {
 		t.Fatal(err)
@@ -105,6 +116,9 @@ func TestRomMImport(t *testing.T) {
 		if err := testDB.NewRaw("SELECT count(*) FROM "+query, args...).Scan(ctx, &n); err != nil || n != want {
 			t.Fatalf("%s: %d want %d err=%v", query, n, want, err)
 		}
+	}
+	if len(queue) != 2 || !queue[0].Retro || queue[0].GameID != 85001 || queue[1].GameID != 85002 {
+		t.Fatalf("expected one job per matched game: %v", queue)
 	}
 	count(1, "retro_connections WHERE credentials_cipher LIKE 'enc:v1:%' AND user_id=?", user)
 	count(1, "user_game_platforms WHERE platform='nintendo-snes' AND storefront='romm' AND hours_played=1.5")
@@ -151,6 +165,29 @@ func TestRomMImport(t *testing.T) {
 	if requests.Load() != 1 {
 		t.Fatal("IGDB lookup repeated", requests.Load())
 	}
+	// An existing catalog row has a custom title and description. Use the
+	// IGDB file cache so no requests can reach the real media service.
+	if _, err := testDB.ExecContext(ctx, "UPDATE games SET description='Custom' WHERE id=85001"); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "cover_art"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cover_art", "co123.jpg"), []byte("cache"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fetch := tasks.MetadataFetchWorker{DB: testDB, StoragePath: root, IGDBClient: client}
+	for _, args := range []tasks.MetadataFetchArgs{queue[0], queue[0], {Retro: true, GameID: 99999}} {
+		if err := fetch.Work(ctx, &river.Job[tasks.MetadataFetchArgs]{JobRow: &rivertype.JobRow{MaxAttempts: 3}, Args: args}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if requests.Load() != 2 {
+		t.Fatal("unnecessary metadata requests", requests.Load())
+	}
+	count(1, "games WHERE id=85001 AND title='A' AND description='Custom' AND genre='Platform' AND developer='Dev' AND publisher='Pub' AND release_date='2000-01-01' AND cover_art_url='/static/cover_art/co123.jpg'")
+	count(1, "user_game_platforms WHERE storefront='romm' AND hours_played=9")
 	if err := svc.Connect(ctx, other, token, 11); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +197,118 @@ func TestRomMImport(t *testing.T) {
 	count(2, "retro_collection_memberships")
 	count(1, "user_game_platforms WHERE storefront='romm' AND hours_played=9")
 	count(1, "user_game_platforms WHERE storefront='romm' AND hours_played=1.5")
+}
+
+// Reproduce a catalog populated by the pre-E2 importer, with the original
+// IDs already resolved. Providers and cover storage are entirely isolated.
+func TestRetroMetadataBackfill(t *testing.T) {
+	truncateAllTables(t)
+	ctx := t.Context()
+	var items []map[string]any
+	for i := 1; i <= 83; i++ {
+		items = append(items, map[string]any{"id": i, "name": "ROM", "platform_id": 8, "igdb_id": 86000 + i})
+	}
+	var mode atomic.Int32
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/users/me":
+			fmt.Fprint(w, `{"id":7}`)
+		case "/api/platforms":
+			fmt.Fprint(w, `[{"id":8,"slug":"snes","igdb_id":19}]`)
+		case "/api/collections":
+			fmt.Fprint(w, `[{"id":9,"user_id":7,"name":"Boxed","rom_ids":[]}]`)
+		case "/api/roms":
+			if err := json.NewEncoder(w).Encode(map[string]any{"total": 83, "offset": 0, "items": items}); err != nil {
+				t.Error(err)
+			}
+		case "/api/play-sessions":
+			fmt.Fprint(w, "[]")
+		case "/oauth2/token":
+			fmt.Fprintf(w, `{"access_token":%q,"expires_in":3600}`, uuid.NewString())
+		case "/games":
+			calls.Add(1)
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, filter, _ := strings.Cut(string(body), "where id = ")
+			var id int
+			if _, err := fmt.Sscanf(filter, "%d;", &id); err != nil {
+				t.Error(err)
+				return
+			}
+			switch mode.Load() {
+			case 1:
+				fmt.Fprint(w, "[]")
+				return
+			case 2:
+				w.WriteHeader(503)
+				return
+			case 3:
+				id++
+			}
+			fmt.Fprintf(w, `[{"id":%d,"name":"Provider","summary":"Summary","first_release_date":946684800,"cover":{"image_id":"co123"},"genres":[{"name":"RPG"}],"involved_companies":[{"developer":true,"company":{"name":"Dev"}},{"publisher":true,"company":{"name":"Pub"}}],"platforms":[{"id":19,"name":"SNES"}]}]`, id)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	cfg := testCfg()
+	cfg.RomMURL = srv.URL
+	app := newTestEchoPool(t, testDB, cfg)
+	user, _ := setupUserGamesUser(t, testDB, app, "retro-backfill")
+	if _, err := testDB.ExecContext(ctx, `INSERT INTO games(id,title,igdb_platform_ids) SELECT i,'Local '||i,'[19]' FROM generate_series(86001,86083) i`); err != nil {
+		t.Fatal(err)
+	}
+	cfg.IGDBClientID, cfg.IGDBClientSecret = uuid.NewString(), uuid.NewString()
+	client := igdb.NewClientWithTokenURL(cfg, srv.URL+"/oauth2/token", ratelimit.NewLocal(1000, 100))
+	client.SetAPIURLForTest(srv.URL)
+	svc := retro.Service{DB: testDB, Base: srv.URL, Cipher: testEncrypter, Catalog: client}
+	if err := svc.Connect(ctx, user, "rmm_"+uuid.NewString(), 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Sync(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	var queue []tasks.MetadataFetchArgs
+	worker := tasks.RomMWorker{Service: svc, EnqueueMetadata: func(_ context.Context, a tasks.MetadataFetchArgs) error { queue = append(queue, a); return nil }}
+	job := &river.Job[tasks.RomMArgs]{JobRow: &rivertype.JobRow{ID: 82002}, Args: tasks.RomMArgs{UserID: user}}
+	if err := worker.Work(ctx, job); err != nil || len(queue) != 83 {
+		t.Fatalf("backfill %v, queued %d", err, len(queue))
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "cover_art"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cover_art", "co123.jpg"), []byte("cache"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fetch := tasks.MetadataFetchWorker{DB: testDB, StoragePath: root, IGDBClient: client}
+	run := func(a tasks.MetadataFetchArgs) error {
+		return fetch.Work(ctx, &river.Job[tasks.MetadataFetchArgs]{JobRow: &rivertype.JobRow{MaxAttempts: 3}, Args: a})
+	}
+	for _, state := range []int32{1, 2, 3} {
+		mode.Store(state)
+		if err := run(queue[0]); (err == nil) != (state == 1) {
+			t.Fatalf("mode %d: %v", state, err)
+		}
+	}
+	mode.Store(0)
+	for _, a := range queue {
+		if err := run(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := testDB.NewRaw(`SELECT count(*) FROM games WHERE id BETWEEN 86001 AND 86083 AND title='Local '||id AND description='Summary' AND genre='RPG' AND cover_art_url='/static/cover_art/co123.jpg'`).Scan(ctx, &n); err != nil || n != 83 {
+		t.Fatalf("filled %d: %v", n, err)
+	}
+	queue = nil
+	if err := worker.Work(ctx, job); err != nil || len(queue) != 0 || calls.Load() != 86 {
+		t.Fatalf("repeat %v: queue %d calls %d", err, len(queue), calls.Load())
+	}
 }
 
 func TestRomMMigration(t *testing.T) {

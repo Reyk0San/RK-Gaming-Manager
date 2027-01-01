@@ -208,7 +208,7 @@ type Game struct {
 	PlaytimeState                                               string `json:"-"`
 	ParentGameID                                                *int
 	ID, ConsoleID                                               int
-	Title, ConsoleName                                          string
+	Title, ConsoleName, ImageIcon                               string
 	NumAchievements, NumAwardedToUser, NumAwardedToUserHardcore *int
 	UserCompletion, UserCompletionHardcore                      *string
 	UserTotalPlaytime                                           *int64

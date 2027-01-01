@@ -1,3 +1,4 @@
+import { CoverImage } from '@/components/games/cover-image';
 import { RetroDetails } from '@/components/sync/retro-titles';
 import { NintendoGameActivity } from '@/components/sync/nintendo/observations';
 import { consoles } from '@/api/nintendo';
@@ -342,21 +343,19 @@ export function GameDetailPage() {
             {/* Cover Art */}
             <div className="lg:col-span-1">
               <div className="aspect-[3/4] overflow-hidden rounded-lg bg-muted shadow-lg relative">
-                {game.game.cover_art_url ? (
-                  <img
-                    src={resolveImageUrl(game.game.cover_art_url)}
-                    alt={game.game.title}
-                    loading="lazy"
-                    className="object-cover object-center w-full h-full"
-                  />
-                ) : (
+                <CoverImage
+                  src={resolveImageUrl(game.game.cover_art_url)}
+                  alt={game.game.title}
+
+                  className="object-cover object-center w-full h-full"
+                >
                   <div className="h-full w-full flex items-center justify-center text-muted-foreground">
                     <div className="text-center">
                       <div className="text-4xl mb-2">🎮</div>
                       <p className="text-sm">No Cover</p>
                     </div>
                   </div>
-                )}
+                </CoverImage>
               </div>
             </div>
 

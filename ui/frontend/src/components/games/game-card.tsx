@@ -1,3 +1,4 @@
+import { CoverImage } from '@/components/games/cover-image';
 import { Card, CardContent } from '@/components/ui/card';
 import { RetroBadges } from './retro-badges';
 import { Badge } from '@/components/ui/badge';
@@ -56,15 +57,12 @@ export function GameCard({
     >
       {/* Cover image */}
       <div className="aspect-[3/4] relative bg-muted">
-        {coverUrl ? (
-          <img
-            src={coverUrl}
-            alt={game.game?.title ?? 'Game cover'}
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-            className="object-cover group-hover:scale-105 transition-transform duration-300"
-            loading="lazy"
-          />
-        ) : (
+        <CoverImage
+          src={coverUrl}
+          alt={game.game?.title ?? 'Game cover'}
+
+          className="object-cover group-hover:scale-105 transition-transform duration-300"
+        >
           <div className="w-full h-full flex items-center justify-center text-muted-foreground">
             <div className="text-center">
               <svg
@@ -83,7 +81,7 @@ export function GameCard({
               <p className="mt-2 text-sm">No Cover</p>
             </div>
           </div>
-        )}
+        </CoverImage>
 
         {/* Selection checkbox */}
         {onSelect && (

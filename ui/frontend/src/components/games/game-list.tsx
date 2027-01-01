@@ -1,3 +1,4 @@
+import { CoverImage } from '@/components/games/cover-image';
 import {
   Table,
   TableBody,
@@ -40,18 +41,11 @@ function GameCover({ game, className }: { game: UserGame; className?: string }) 
   const coverUrl = getCoverUrl(game);
   return (
     <div className={cn('relative bg-muted rounded overflow-hidden', className)}>
-      {coverUrl ? (
-        <img
-          src={coverUrl}
-          alt={game.game?.title ?? 'Game cover'}
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          loading="lazy"
-        />
-      ) : (
+      <CoverImage src={coverUrl} alt={game.game?.title ?? 'Game cover'}>
         <div className="w-full h-full flex items-center justify-center text-muted-foreground text-xs">
           N/A
         </div>
-      )}
+      </CoverImage>
     </div>
   );
 }

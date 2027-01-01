@@ -87,6 +87,35 @@ it('displays both unlock dates once, source progress and missing time', async ()
   await screen.findByText(/10 points · Softcore · 2026-01-01 · Hardcore · 2026-02-01/);
   expect(screen.getAllByText('Boss')).toHaveLength(1);
 });
+it('uses only RA media, switches lock artwork and falls back on load failure', async () => {
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce([{ ...title, variant_data: { image_icon: '/Images/068578.png' } }])
+    .mockResolvedValue([
+      { achievement_id: 1, title: 'Locked badge', badge: '001234', points: 1 },
+      { achievement_id: 2, title: 'Soft', badge: '001235', points: 2, earned_at: '2026-01-01' },
+      { achievement_id: 3, title: 'Hard', badge: '001236', points: 3, hardcore_at: '2026-01-02' },
+      { achievement_id: 4, title: 'Invalid', badge: '../bad', points: 4 },
+      { achievement_id: 5, title: 'Missing', points: 5 },
+    ]);
+  const { container } = render(details);
+  const show = await screen.findByText('Show achievements');
+  const urls = () => Array.from(container.querySelectorAll('img'), (img) => img.src);
+  const host = 'https://media.retroachievements.org';
+  expect(urls()).toEqual([host + '/Images/068578.png']);
+  fireEvent.click(show);
+  await screen.findByText('Locked badge');
+  expect(urls()).toEqual([
+    host + '/Images/068578.png',
+    host + '/Badge/001234_lock.png',
+    host + '/Badge/001235.png',
+    host + '/Badge/001236.png',
+  ]);
+  const icon = container.querySelector('li img')!;
+  expect(icon).toHaveAttribute('loading', 'lazy');
+  fireEvent.error(icon);
+  expect(urls()).toHaveLength(3);
+  expect(screen.getByText('Locked badge').closest('li')?.querySelector('svg')).toBeTruthy();
+});
 it('groups variants and shows a measured zero only once', async () => {
   const rom = { ...title, provider: 'romm', selected_ms: 0, time_source: 'romm_measured' };
   vi.spyOn(api, 'get').mockResolvedValue(
