@@ -25,7 +25,7 @@ func registerRomM(group *echo.Group, service retro.Service, queue *river.Client[
 		if dec.Decode(&decision) != nil || dec.Decode(new(any)) != io.EOF {
 			return echo.NewHTTPError(400, "Invalid association")
 		}
-		err := retro.Decide(c.Request().Context(), service.DB, auth.UserIDFromContext(c), decision)
+		err := service.Decide(c.Request().Context(), auth.UserIDFromContext(c), decision)
 		if errors.Is(err, retro.ErrAssociation) {
 			return echo.NewHTTPError(409, "Incompatible association")
 		}

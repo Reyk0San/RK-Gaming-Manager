@@ -27,6 +27,7 @@ export interface Title {
   variant_data: {
     parent_game_id?: number;
     image_icon?: string;
+    completion_state?: 'absent' | 'null' | 'ambiguous_zero' | 'reported';
     file?: string;
     regions?: string[];
     languages?: string[];
@@ -41,7 +42,17 @@ export interface Title {
   game_id: number | null;
   storefront: string | null;
   selected_ms: number | null;
-  time_source: 'romm_measured' | 'romm_estimated' | 'ra_cumulative' | 'unknown' | null;
+  session_ms?: number | null;
+  cumulative_seconds?: number | null;
+  first_session?: string | null;
+  last_session?: string | null;
+  captured_at?: string | null;
+  session_estimated?: boolean | null;
+  duration_state?: 'absent' | 'null' | 'zero' | 'reported' | null;
+  ra_id?: number | null;
+  ra_hash?: string | null;
+  time_source:
+    'retro_combined' | 'romm_measured' | 'romm_estimated' | 'ra_cumulative' | 'unknown' | null;
   total: number | null;
   earned: number | null;
   hardcore: number | null;

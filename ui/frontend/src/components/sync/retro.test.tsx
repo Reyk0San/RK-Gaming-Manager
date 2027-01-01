@@ -130,6 +130,67 @@ it('groups variants and shows a measured zero only once', async () => {
   screen.getByText('JP');
   screen.getByText('0 s · RomM measured');
 });
+it.each([
+  [1656000, '0 h 28 min'],
+  [346000, '0 h 6 min'],
+  [46725, '0 h 1 min'],
+])('rounds %d ms like the library', async (ms, label) => {
+  vi.spyOn(api, 'get').mockResolvedValue([
+    { ...title, provider: 'romm', completion: 0, selected_ms: ms, time_source: 'romm_measured' },
+  ]);
+  render(details);
+  await screen.findByText(label + ' · RomM measured');
+  screen.getByText(/Progress unknown/);
+});
+it('keeps measured time, cumulative observations, unknown RomM progress and real RA zero separate', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue([
+    {
+      ...title,
+      provider: 'romm',
+      completion: 64,
+      variant_data: { completion_state: 'absent' },
+      session_ms: 5446725,
+      cumulative_seconds: 7200,
+      selected_ms: 7246725,
+      time_source: 'retro_combined',
+      duration_state: 'null',
+    },
+    { ...title, earned: 0, hardcore: 0, softcore_only: 0 },
+  ]);
+  render(details);
+  await screen.findByText(/2 h 1 min · RetroAchievements and non-overlapping RomM time/);
+  screen.getByText(/5446.725 s/);
+  screen.getByText(/Latest RA duration unavailable/);
+  screen.getByText('0.0%');
+  screen.getByText(/Progress unknown/);
+  expect(screen.queryByText(/64%/)).toBeNull();
+});
+it('requires a verified ID and explicit ownership confirmation before creating a copy', async () => {
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce([{ ...title, provider: 'romm', copy_id: null }])
+    .mockImplementation(async (path) =>
+      String(path).includes('/games/igdb/')
+        ? { games: [{ igdb_id: 99901, title: 'Separate', platforms: ['Nintendo DS'] }] }
+        : [],
+    );
+  const post = vi.spyOn(api, 'post').mockResolvedValue(undefined);
+  render(<RetroReview user="one" provider="romm" />);
+  fireEvent.click(await screen.findByText('Review association'));
+  fireEvent.click(screen.getByText('Add a missing library copy'));
+  fireEvent.change(screen.getByLabelText('IGDB game ID'), { target: { value: '99901' } });
+  fireEvent.click(screen.getByText('Verify IGDB ID'));
+  await screen.findByText(/Separate · IGDB 99901/);
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Add owned RomM copy'));
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/sync/romm/association', {
+      provider: 'romm',
+      external_id: 7,
+      create_igdb_id: 99901,
+      storefront: 'romm',
+    }),
+  );
+});
 it('explains unavailable IGDB references and keeps sidecars out of playable choices', async () => {
   vi.spyOn(api, 'get').mockResolvedValue([
     {

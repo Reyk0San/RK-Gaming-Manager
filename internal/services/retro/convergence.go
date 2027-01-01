@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/drzero42/nexorious/internal/services/igdb"
 	"github.com/drzero42/nexorious/internal/usergame"
 	"github.com/uptrace/bun"
 )
@@ -36,13 +37,16 @@ func reconcile(ctx context.Context, tx bun.Tx, user string) error {
 		return err
 	}
 	_, err = tx.NewRaw(`WITH evidence AS (
- SELECT a.connection_id,a.ra_id,a.rom_id,a.conflict,a.evidence,
+ SELECT a.connection_id,a.ra_id,a.rom_id,
+        (a.conflict OR (a.ra_id=7212 AND coalesce(a.verified_igdb_id,a.rom_igdb_id)=1520)
+         OR (r.ra_hash IS NOT NULL AND cardinality(progress.hashes)>0 AND NOT lower(r.ra_hash)=ANY(progress.hashes))) AS conflict,a.evidence,
         a.verified_igdb_id, a.rom_igdb_id, p.id AS copy_id, p.game_id,
         rp.ra_id AS console, t.platform_id AS ra_console,
         bool_subset.is_subset,
         count(*) OVER(PARTITION BY a.romm_connection_id,a.rom_id,bool_subset.is_subset) AS alternatives
  FROM retro_ra_candidates a
  JOIN retro_titles t ON t.connection_id=a.connection_id AND t.external_id=a.ra_id
+ JOIN retro_ra_progress progress ON progress.connection_id=t.connection_id AND progress.external_id=t.external_id
  CROSS JOIN LATERAL (SELECT `+subsetSQL+` AS is_subset) bool_subset
  JOIN retro_titles r ON r.connection_id=a.romm_connection_id AND r.external_id=a.rom_id
  JOIN retro_platforms rp ON rp.connection_id=r.connection_id AND rp.external_id=r.platform_id
@@ -95,17 +99,46 @@ type Decision struct {
 	ExternalID int64  `json:"external_id"`
 	Copy       string `json:"user_game_platform_id"`
 	Exclude    bool   `json:"exclude"`
+	CreateIGDB int    `json:"create_igdb_id"`
+	Storefront string `json:"storefront"`
 }
 
 // Decide binds an existing copy, or explicitly excludes a source. The raw
 // identifiers remain intact for subsequent reviews and reverse corrections.
 func Decide(ctx context.Context, db *bun.DB, user string, d Decision) error {
-	if (d.Provider != "romm" && d.Provider != "retroachievements") || d.ExternalID <= 0 || d.Exclude != (d.Copy == "") {
+	return (Service{DB: db}).Decide(ctx, user, d)
+}
+
+func (s Service) Decide(ctx context.Context, user string, d Decision) error {
+	if (d.Provider != "romm" && d.Provider != "retroachievements") || d.ExternalID <= 0 || d.CreateIGDB < 0 || d.CreateIGDB > 2147483647 {
 		return ErrAssociation
 	}
-	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	var md *igdb.GameMetadata
+	if d.CreateIGDB != 0 {
+		if d.Exclude || d.Copy != "" || (d.Storefront != "physical" && (d.Provider != "romm" || d.Storefront != "romm")) {
+			return ErrAssociation
+		}
+		var err error
+		md, err = s.game(ctx, d.CreateIGDB)
+		if err != nil {
+			return err
+		}
+		if md == nil || md.IgdbID != d.CreateIGDB || md.Title == "" || len(md.PlatformIDs) == 0 {
+			return ErrAssociation
+		}
+	} else if d.Storefront != "" || d.Exclude != (d.Copy == "") {
+		return ErrAssociation
+	}
+	return s.DB.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := lockLibrary(ctx, tx, user); err != nil {
 			return err
+		}
+		if md != nil {
+			copyID, err := createCopy(ctx, tx, user, d, md)
+			if err != nil {
+				return err
+			}
+			d.Copy = copyID
 		}
 		var connection string
 		var game int
@@ -115,14 +148,20 @@ func Decide(ctx context.Context, db *bun.DB, user string, d Decision) error {
  LEFT JOIN retro_copies p ON p.user_id=c.user_id AND p.id=?
  WHERE c.user_id=? AND c.provider=? AND t.external_id=?
  AND (? OR (p.id IS NOT NULL AND (
-   (c.provider='romm' AND rp.platform=p.platform AND NOT EXISTS (
+   (c.provider='romm' AND rp.platform=p.platform AND (t.igdb_id IS NULL OR t.igdb_id=p.game_id) AND NOT EXISTS (
       SELECT 1 FROM retro_links a WHERE a.connection_id=c.id AND a.external_id=t.external_id AND a.match_method='ancillary')) OR
-   (c.provider='retroachievements' AND EXISTS(
+   (c.provider='retroachievements' AND NOT (t.external_id=7212 AND p.game_id=1520) AND EXISTS(
       SELECT 1 FROM retro_connections m JOIN retro_platforms mp ON mp.connection_id=m.id
       WHERE m.user_id=c.user_id AND m.provider='romm' AND mp.platform=p.platform AND mp.ra_id=t.platform_id
    ) AND NOT EXISTS(
       SELECT 1 FROM retro_links other WHERE other.connection_id=c.id AND other.external_id<>t.external_id
-      AND other.user_game_platform_id=p.id AND other.match_method='manual'
+      AND other.user_game_platform_id=p.id AND (other.match_method='manual' OR other.match_state='matched')
+   ) AND NOT EXISTS (
+      SELECT 1 FROM retro_ra_candidates a WHERE a.connection_id=c.id AND a.ra_id=t.external_id
+      AND NOT a.conflict AND a.verified_igdb_id<>p.game_id
+      AND NOT (t.external_id=7212 AND a.verified_igdb_id=1520)
+      AND NOT EXISTS (SELECT 1 FROM retro_ra_candidates disputed
+        WHERE disputed.connection_id=c.id AND disputed.ra_id=t.external_id AND disputed.conflict)
    )))))`, d.Copy, user, d.Provider, d.ExternalID, d.Exclude).Scan(ctx, &connection, &game)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAssociation

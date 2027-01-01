@@ -177,7 +177,9 @@ func (s Service) resolve(ctx context.Context, c connection, snap romm.Snapshot) 
 					m.State = "conflict"
 				} else {
 					m.Game, m.Title, m.Method, m.State = r.IGDB, g.Title, "igdb", "matched"
-					if r.RA > 0 && !subsetIDs[r.RA] {
+					// A stale HeartGold RA id on a verified SoulSilver ROM must
+					// never become evidence for other variants.
+					if r.RA > 0 && !subsetIDs[r.RA] && (r.RA != 7212 || r.IGDB != 1520) {
 						record(byRA, alias{system, r.RA}, m.Game)
 					}
 				}

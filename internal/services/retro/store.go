@@ -79,7 +79,20 @@ func saveTitle(ctx context.Context, tx bun.Tx, c connection, r romm.ROM, m match
 	if name == "" {
 		name = r.File
 	}
-	variant, err := json.Marshal(map[string]any{"file": r.File, "regions": r.Regions, "languages": r.Languages, "revision": r.Revision, "version": r.Version})
+	// RomM defaults completion to zero even without a progress entry.
+	// Keep the original value in observations. Classify this snapshot separately.
+	state := "absent"
+	if r.User != nil && r.User.Completion != nil {
+		state = "reported"
+		switch string(r.User.Completion) {
+		case "null":
+			state = "null"
+		case "0":
+			state = "ambiguous_zero"
+			// No provider flag distinguishes a deliberate zero from the default.
+		}
+	}
+	variant, err := json.Marshal(map[string]any{"completion_state": state, "file": r.File, "regions": r.Regions, "languages": r.Languages, "revision": r.Revision, "version": r.Version})
 	if err != nil {
 		return err
 	}

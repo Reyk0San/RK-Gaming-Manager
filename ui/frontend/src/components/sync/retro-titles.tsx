@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { getGameByIGDBId } from '@/api/games';
+import { formatHoursPlayed } from '@/lib/game-utils';
+import type { IGDBGameCandidate } from '@/types';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, ApiErrorException } from '@/api/client';
 import {
@@ -57,21 +60,45 @@ function Match({ user, item }: { user: string; item: Title }) {
   const [offset, setOffset] = useState(0);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
+  const [input, setInput] = useState(item.source_igdb?.toString() ?? '');
+  const [candidate, setCandidate] = useState<IGDBGameCandidate>();
+  async function preview() {
+    setCandidate(undefined);
+    setSaving(true);
+    setMessage('');
+    try {
+      const id = Number(input);
+      const results = await getGameByIGDBId(id);
+      const match = results.find((g) => Number(g.igdb_id) === id);
+      if (match && match.platforms?.length) setCandidate(match);
+      else setMessage('IGDB game unavailable.');
+    } catch {
+      setMessage('Could not verify this IGDB ID.');
+    } finally {
+      setSaving(false);
+    }
+  }
   const cache = useQueryClient();
   const { provider, external_id } = item;
   const copies = useRetro<Copy>(user, 'copies', { provider, id: external_id, search, offset });
-  async function decide(id?: string) {
+  async function decide(id?: string, storefront?: 'romm' | 'physical') {
     setSaving(true);
     setMessage('');
     try {
       await api.post('/sync/romm/association', {
         provider,
         external_id,
-        ...(id ? { user_game_platform_id: id } : { exclude: true }),
+        ...(storefront && candidate
+          ? { create_igdb_id: Number(candidate.igdb_id), storefront }
+          : id
+            ? { user_game_platform_id: id }
+            : { exclude: true }),
       });
+      setCandidate(undefined);
       setMessage('Association saved.');
       await Promise.all([
         cache.invalidateQueries({ queryKey: ['retro', user, 'titles'] }),
+        cache.invalidateQueries({ queryKey: ['retro', user, 'copies'] }),
         cache.invalidateQueries({ queryKey: ['userGames'] }),
       ]);
     } catch (error) {
@@ -117,6 +144,52 @@ function Match({ user, item }: { user: string; item: Title }) {
           {pager(offset, setOffset, copies.data.length)}
         </>
       )}
+      {item.available &&
+        !item.copy_id &&
+        item.match_method !== 'subset' &&
+        !item.variant_data.parent_game_id && (
+          <details className="space-y-2">
+            <summary className="cursor-pointer">Add a missing library copy</summary>
+            <label className="block">
+              IGDB game ID
+              <Input
+                inputMode="numeric"
+                disabled={saving}
+                value={input}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  setCandidate(undefined);
+                }}
+              />
+            </label>
+            <Button
+              variant="outline"
+              disabled={saving || !/^[1-9]\d{0,9}$/.test(input) || Number(input) > 2147483647}
+              onClick={() => void preview()}
+            >
+              Verify IGDB ID
+            </Button>
+            {candidate && (
+              <div className="space-y-2 [overflow-wrap:anywhere]">
+                <p>
+                  {candidate.title} · IGDB {candidate.igdb_id} · {candidate.platforms.join(', ')}
+                </p>
+                <p>
+                  Confirm the edition and ownership. This adds a copy to your library and links this
+                  source.
+                </p>
+                {provider === 'romm' && (
+                  <Button disabled={saving} onClick={() => void decide(undefined, 'romm')}>
+                    Add owned RomM copy
+                  </Button>
+                )}
+                <Button disabled={saving} onClick={() => void decide(undefined, 'physical')}>
+                  Add owned physical copy
+                </Button>
+              </div>
+            )}
+          </details>
+        )}
       {provider === 'romm' && (
         <p className="text-sm text-muted-foreground">
           Excluding this source keeps the library copy and leaves RomM unchanged. Link it again to
@@ -192,6 +265,12 @@ export function RetroReview({ user, provider }: { user: string; provider: Provid
                       : ''}
                   </p>
                 )}
+              {item.provider === 'romm' && (
+                <p className="text-sm [overflow-wrap:anywhere]">
+                  IGDB {item.source_igdb ?? '—'} · RA {item.ra_id ?? '—'} · Hash{' '}
+                  {item.ra_hash ?? '—'}
+                </p>
+              )}
               <Variant item={item} />
               {item.copy_id && (
                 <p>
@@ -330,14 +409,14 @@ function duration(item: Title) {
     return 'Playtime unavailable';
   const labels = {
     ra_cumulative: 'RetroAchievements cumulative',
+    retro_combined: 'RetroAchievements and non-overlapping RomM time',
     romm_measured: 'RomM measured',
     romm_estimated: 'RomM estimated',
   };
   const ms = item.selected_ms;
+  // Match the hundredths of an hour used by the library projection.
   const value =
-    ms < 60000
-      ? ms / 1000 + ' s'
-      : Math.floor(ms / 3600000) + ' h ' + Math.floor((ms / 60000) % 60) + ' min';
+    ms === 0 ? '0 s' : ms < 18000 ? '<1 min' : formatHoursPlayed(Math.round(ms / 36000) / 100);
   return value + ' · ' + labels[item.time_source];
 }
 export function RetroDetails({
@@ -376,12 +455,34 @@ export function RetroDetails({
                 {[...new Set(items.map((x) => providers[x.provider]))].join(' + ')}
               </h3>
               <p>{duration(first)}</p>
+              {first.session_ms != null && first.cumulative_seconds != null && (
+                <p className="text-sm text-muted-foreground">
+                  RomM sessions{first.session_estimated ? ' (estimated)' : ''} ·{' '}
+                  {first.session_ms / 1000} s
+                  {first.first_session &&
+                    first.last_session &&
+                    ' · ' + format(first.first_session) + ' – ' + format(first.last_session)}
+                  <br />
+                  RetroAchievements cumulative · {first.cumulative_seconds} s
+                  {first.captured_at && ' · Observed ' + format(first.captured_at)}
+                </p>
+              )}
+              {(first.duration_state === 'absent' || first.duration_state === 'null') && (
+                <p>
+                  Latest RA duration{' '}
+                  {first.duration_state === 'absent' ? 'not reported' : 'unavailable'}.
+                </p>
+              )}
               <p>Last played · {played ? format(played) : 'Unavailable'}</p>
               {items.map((item) =>
                 item.provider === 'romm' ? (
                   <div key={'rom' + item.external_id}>
                     RomM #{item.external_id} · {item.title}
-                    {item.completion != null && ' · ' + item.completion + '%'}
+                    {item.completion != null &&
+                    item.completion > 0 &&
+                    item.variant_data.completion_state !== 'absent'
+                      ? ' · ' + item.completion + '%'
+                      : ' · Progress unknown'}
                     <Variant item={item} />
                   </div>
                 ) : (
